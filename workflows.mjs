@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { normalizeVideoOptions, composeVideoPrompt, videoCanvas } from './public/video-options.js';
-import { normalizeComposition, composeReferencePrompt } from './public/composition.js';
+import { normalizeComposition, composeReferencePrompt, normalizeFinish } from './public/composition.js';
+import { imageTemplates, compileImageGraph, finishLegacyImage } from './image-workflows.mjs';
 
 export const templates = [
   { id: 'h3-fast', section: 'video', name: 'H3 · 快速 8 步', file: 'h3-fast.json', source: '视频-01-MiniMax-H3图生视频-8GB测试版.json', images: 1, steps: 8, description: '单张首帧 · 约 5.17 秒 · 原生音频', defaultPrompt: 'A single continuous shot based on the input image. Preserve the subject, appearance, outfit, lighting and background. Static camera, gentle natural movement, no scene cuts, no text. Audio: quiet ambient sound, no speech.' },
@@ -14,8 +15,10 @@ export const templates = [
 templates.splice(2, 0, { ...templates[0], id: 'h3-keyframes', name: 'H3 · 首尾帧过渡 · 8 步', source: null, images: 2, description: '上传起始与结束画面，生成中间过渡', defaultPrompt: '保持主体外观与服装一致，从首帧自然过渡到尾帧，动作连贯。' });
 templates.push({ ...templates.find(item => item.id === 'flux-3ref'), id: 'flux-2ref', name: 'FLUX Klein · 双图参考', source: null, images: 2, description: '两张独立参考 · 按描述生成同场或不同视角首帧', defaultPrompt: '依据参考图保留角色五官、发型、服装和体型，按描述安排人物与场景，不互换不同角色的身份。' });
 templates.push({ ...templates.find(item => item.id === 'flux-3ref'), id: 'flux-multi', name: 'FLUX Klein · 多图参考（4～20张）', source: null, images: 4, maxImages: 20, internal: true, description: '项目首帧多图参考 · 最多二十张独立图片' });
-templates.push({ ...templates.find(item => item.id === 'flux-3ref'), id: 'flux-compose', section: 'image', name: '角色合成 · FLUX Klein', source: null, images: 2, maxImages: 5, internal: true });
+templates.push({ ...templates.find(item => item.id === 'flux-3ref'), id: 'flux-compose', section: 'image', name: '角色合成 · FLUX Klein', source: null, images: 2, maxImages: 6, internal: true });
 templates.push({...templates.find(item=>item.id==='h3-base'),id:'h3-reference',name:'H3 · 多参考 20 步 · 实验',source:null,images:1,maxImages:4,experimental:true,description:'独立 Ref2VA 权重 · 项目中使用角色/场景参考与分镜图 · 首帧不强制对齐',defaultPrompt:'依据参考图中的主体身份、外观与场景，生成自然连贯的短镜头。'});
+
+templates.push(...imageTemplates);
 
 const widgets = {
   UNETLoader: ['unet_name', 'weight_dtype'], CLIPLoader: ['clip_name', 'type', 'device'],
@@ -38,33 +41,44 @@ export function parseRequest(input) {
   let composition;
   if (input.template === 'flux-compose') {
     composition = normalizeComposition(input.composition);
-    input = { ...input, prompt: composeReferencePrompt(composition), images: composition.references.map(ref => ref.uploadId), size: composition.size, seed: composition.seed };
+    input = { ...input, prompt: composeReferencePrompt(composition), images: composition.references.map(ref => ref.uploadId), size: composition.size, seed: composition.seed, expand: composition.expand };
   }
   const template = templates.find(item => item.id === input.template);
   if (!template) throw new Error('请选择可用的工作流。');
-  const prompt = String(input.prompt ?? '').trim();
+  const prompt = template.upscale ? template.name : String(input.prompt ?? '').trim();
   if (!prompt || prompt.length > 6000) throw new Error('请输入 1～6000 字的画面或动作描述。');
   const images = input.images ?? [];
   if (!Array.isArray(images) || (template.maxImages ? images.length<template.images||images.length>template.maxImages : images.length !== template.images) || images.some(value => typeof value !== 'string' || !value)) throw new Error(`此工作流需要 ${template.images}${template.maxImages?'～'+template.maxImages:''} 张图片。`);
   const seed = input.seed === '' || input.seed === undefined ? Math.floor(Math.random() * 1e12) : Number(input.seed);
   if (!Number.isSafeInteger(seed) || seed < 0) throw new Error('种子必须是非负安全整数。');
+  if (template.upscale) {
+    const edge = Number(input.edge ?? 2048), creativity = Number(input.creativity ?? 2);
+    if (![2048, 4096].includes(edge)) throw Error('精修长边请选择 2K 或 4K。');
+    if (![0, 2, 4].includes(creativity)) throw Error('请选择提供的精修强度。');
+    return { template: template.id, prompt, images, edge, creativity, seed: 0 };
+  }
   const size = input.size ?? '512x512';
-  if (!['512x512', '768x1024', '1024x768', '768x768', '1024x1024', '768x432', '432x768', '1024x576', '576x1024', '1280x720', '720x1280', '2048x2048', '1536x2048', '2048x1536'].includes(size)) throw new Error('请选择提供的图片尺寸。');
+  if (!['512x512', '768x1024', '1024x768', '768x768', '1024x1024', '768x432', '432x768', '1024x576', '576x1024', '1280x720', '720x1280', '1152x2048', '2048x1152', '2048x2048', '1536x2048', '2048x1536'].includes(size)) throw new Error('请选择提供的图片尺寸。');
   if (template.section === 'video') {
     const video = normalizeVideoOptions(input.video);
     if(template.id==='h3-reference'&&(video.frames>124||video.profile!=='draft'||video.aspect==='source'))throw new Error('本机多参考实验路径仅支持约 3～5 秒、省显存档，并需明确选择横版、竖版或方形。');
     return { template: template.id, prompt: input.video ? composeVideoPrompt(prompt, video) : prompt, sourcePrompt: prompt, images, seed, size, video };
   }
-  return { template: template.id, prompt, images, seed, size, ...(composition ? { composition } : {}) };
+  const finish = normalizeFinish(size, composition ? composition.finish : input.finish);
+  if (input.expand && !composition && !template.expand) throw Error('该模型不支持自动扩写。');
+  if (input.snapback && (template.id !== 'ideogram46' || images.length !== 1)) throw Error('保留未改区域仅适用于 Ideogram 单图编辑。');
+  return { template: template.id, prompt, images, seed, size, ...(composition ? { composition } : {}),
+    ...(finish !== 'native' ? { finish } : {}), ...(input.expand === true ? { expand: true } : {}), ...(input.snapback === true ? { snapback: true } : {}) };
 }
 
 export function compileGraph(graph, input, jobId) {
   const template = templates.find(item => item.id === input.template);
   if (!template) throw new Error('工作流不存在。');
+  if (template.flexible || template.upscale || (input.composition && input.composition.model !== 'flux2')) return compileImageGraph(input, jobId);
   const prompt = {};
   const links = new Map(graph.links.map(link => [link[0], link]));
   let imageIndex = 0;
-  const [width, height] = input.size.split('x').map(Number);
+  const [width, height] = input.size.split('x').map(n => Number(n) / (input.finish && input.finish !== 'native' ? 2 : 1));
   const video = template.section === 'video' ? normalizeVideoOptions(input.video) : null;
   for (const node of graph.nodes) {
     if (node.type === 'Note' || node.type === 'PreviewImage') continue;
@@ -137,12 +151,15 @@ export function compileGraph(graph, input, jobId) {
     }
     prompt['10'].inputs.conditioning = [previous, 0];
   }
+  if (template.id === 'flux-compose') for (const node of Object.values(prompt)) if (node.class_type === 'ImageScaleToTotalPixels') node.inputs.megapixels = input.images.length <= 3 ? 0.5 : 0.25;
+  if (input.finish && input.finish !== 'native') finishLegacyImage(prompt, input);
   return prompt;
 }
 
 export async function loadGraph(root, templateId) {
   const template = templates.find(item => item.id === templateId);
   if (!template) throw new Error('工作流不存在。');
+  if (template.flexible || template.upscale) return null;
   return JSON.parse(await readFile(resolve(root, 'workflows', template.file), 'utf8'));
 }
 
@@ -152,10 +169,11 @@ export function checkGraph(prompt, info) {
     const schema = info[node.class_type];
     if (!schema) { errors.push(`缺少节点 ${node.class_type}`); continue; }
     for (const [name, definition] of Object.entries(schema.input?.required ?? {})) {
+      if (definition[0] === 'COMFY_AUTOGROW_V3' && Object.keys(node.inputs).filter(k => k.startsWith(name + '.')).length >= (definition[1].template.min ?? 0)) continue;
       if (!(name in node.inputs)) errors.push(`${id}.${name} 缺少必要参数`);
     }
     for (const [name, value] of Object.entries(node.inputs)) {
-      const definition = schema.input?.required?.[name] ?? schema.input?.optional?.[name] ?? (node.class_type==='MiniMaxH3ReferenceToVideo'&&name.startsWith('ref_images.')?['IMAGE']:undefined);
+      const definition = schema.input?.required?.[name] ?? schema.input?.optional?.[name] ?? (/^(images|ref_images)\./.test(name) ? ['IMAGE'] : undefined);
       if (!definition) continue;
       if (Array.isArray(value)) {
         const source = prompt[value[0]];
@@ -163,7 +181,8 @@ export function checkGraph(prompt, info) {
         const output = info[source.class_type]?.output?.[value[1]];
         const expected = definition[0];
         if (typeof expected === 'string' && !['COMBO', 'COMFY_DYNAMICCOMBO_V3'].includes(expected) && output !== expected) errors.push(`${id}.${name} 的连接类型不符：${output} / ${expected}`);
-      } else if (Array.isArray(definition[0]) && !definition[0].includes(value) && node.class_type !== 'LoadImage') {
+      } else if (node.class_type !== 'LoadImage' && (Array.isArray(definition[0]) && !definition[0].includes(value)
+        || definition[0] === 'COMBO' && Array.isArray(definition[1]?.options) && !definition[1].options.includes(value))) {
         errors.push(`${id}.${name} 的模型或选项不可用：${value}`);
       }
     }

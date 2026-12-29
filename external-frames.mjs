@@ -12,12 +12,13 @@ const image=/\.(png|jpe?g|webp)$/i;
 const within=(path,root)=>resolve(path).toLowerCase().startsWith(resolve(root).toLowerCase()+sep);
 const mime={PNG:'image/png',JPEG:'image/jpeg',WEBP:'image/webp'};
 
-export function inspectImage(config,appRoot,path){
+export function inspectImage(config,appRoot,path,refined4k=false){
+ const limitMB=refined4k?64:20;
  if(!path||!isAbsolute(path)||!image.test(path))throw fault('请选择 PNG、JPEG 或 WebP 图片。');
  let before;try{before=statSync(path);}catch{throw fault('图片文件不存在，请重新选择。',404);}
- if(!before.isFile()||before.size===0||before.size>20*1024*1024)throw fault('图片大小必须在 0～20MB 内。');
+ if(!before.isFile()||before.size===0||before.size>limitMB*1024*1024)throw fault('图片大小必须在 0～'+limitMB+'MB 内。');
  const python=config.pythonPath||resolve(config.comfyRoot,'../python_embeded/python.exe');let info;
- try{info=JSON.parse(execFileSync(python,[resolve(appRoot,'image-info.py'),path],{encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:20000,maxBuffer:16384}));}
+ try{info=JSON.parse(execFileSync(python,[resolve(appRoot,'image-info.py'),path,...(refined4k?['--refined-4k']:[])],{encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:20000,maxBuffer:16384}));}
  catch(error){const detail=String(error.stderr||'').trim();throw fault(detail||'图片无法解码，请检查图片是否完整以及本机 Python/Pillow 是否可用。');}
  const bytes=readFileSync(path),after=statSync(path);
  if(before.size!==after.size||before.mtimeMs!==after.mtimeMs)throw fault('图片正在变化，请待文件保存完成后重试。',409);
@@ -27,7 +28,14 @@ export function inspectImage(config,appRoot,path){
 export function createExternalFrames({state,config,storage,save,send,readBody,appRoot,isBusy}){
  const isExternal=job=>job?.source==='external'&&job?.template==='external-frame';
  const findProject=id=>state.projects?.find(p=>p.id===id)||(()=>{throw fault('项目不存在。',404);})();
- const inspect=value=>inspectImage(config,appRoot,typeof value==='string'?value:localMedia(config,primaryOutput(value)));
+ // Only a completed 4K output can exceed the normal upload limit, including its project aliases.
+ function isRefined4k(path){
+  return !!path&&(state.jobs||[]).some(job=>job.edge===4096&&['kandinsky','realesrgan'].includes(job.template)&&job.status==='success'&&!job.deletedAt&&localMedia(config,primaryOutput(job))===path)&&storage.managed(path);
+ }
+ function inspect(value){
+  const path=typeof value==='string'?value:localMedia(config,primaryOutput(value));
+  return inspectImage(config,appRoot,path,isRefined4k(path));
+ }
  const publicJob=job=>({...job,outputs:(job.outputs||[]).map(f=>({...f,url:'/api/media/'+job.id+'/'+f.index+(f.contentVersion?'?v='+f.contentVersion:'')}))});
  function idle(){if(isBusy?.()||(state.jobs||[]).some(j=>['submitting','queued','running','recovering'].includes(j.status))||(state.batchQueue||[]).some(q=>['waiting','dispatched'].includes(q.status)))throw fault('请等待生成、排队或导出完成，再导入首帧。',409);}
  function repoint(old,file){for(const u of Object.values(state.uploads||{}))if(uploadPath(config,u)?.toLowerCase()===old.toLowerCase())u.file={...file};for(const j of state.jobs||[])for(const o of j.outputs||[])if(localMedia(config,o)?.toLowerCase()===old.toLowerCase())Object.assign(o,file);}
@@ -54,7 +62,7 @@ export function createExternalFrames({state,config,storage,save,send,readBody,ap
  function frameFile(project,path){const base=storage.projectFolder(project);if(!within(path,base)||!existsSync(path)||!within(realpathSync(path),realpathSync(base))||!project.shots.some(s=>within(path,resolve(storage.shotFolder(project,s),'首帧'))))throw fault('请选择当前项目首帧目录中的图片。');return path;}
  function sources(project){
   const result=[];
-  const available=path=>{try{const s=statSync(path);return s.isFile()&&s.size>0&&s.size<=20*1024*1024&&image.test(path);}catch{return false;}};
+  const available=path=>{try{const s=statSync(path);return s.isFile()&&s.size>0&&(s.size<=20*1024*1024||(s.size<=64*1024*1024&&isRefined4k(path)))&&image.test(path);}catch{return false;}};
   for(const job of state.jobs||[]){const file=primaryOutput(job),path=localMedia(config,file);if(job.status!=='success'||job.deletedAt||job.section==='video'||job.externalFrame?.invalid||file?.kind!=='image'||!available(path))continue;const size=file.metadata||job.externalFrame||{};result.push({id:job.id,type:'job',name:job.title||file.filename,url:'/api/media/'+job.id+'/'+file.index+(file.contentVersion?'?v='+file.contentVersion:''),width:size.width,height:size.height});}
   for(const asset of projectAssets(state,project)){const path=uploadPath(config,state.uploads[asset.uploadId]);if(available(path))result.push({id:asset.id,type:'asset',name:asset.name,url:'/api/uploads/'+asset.uploadId});}
   for(const shot of project.shots)for(const path of walk(resolve(storage.shotFolder(project,shot),'首帧'))){try{frameFile(project,path);if(!available(path))continue;const name=relative(storage.projectFolder(project),path).split(sep).join('/');result.push({id:name,type:'file',name:shot.title+' / '+basename(path),url:'/api/project-file/'+project.id+'?path='+encodeURIComponent(name)});}catch{}}

@@ -59,6 +59,48 @@ async function harness(t,enableRef2VA=false) {
   return { app, engine, url, post, upload, temp, engineUrl: config.comfyUrl };
 }
 
+test('a completed still is reused by ID without a second media file, and unavailable originals are refused', async t => {
+  const h=await harness(t);
+  const dir=resolve(h.temp,'missing','output','AIGC项目');
+  await mkdir(dir,{recursive:true});
+  const id=randomUUID(),path='/api/jobs/'+id+'/image-input';
+  const job={id,status:'success',outputs:[{kind:'image',type:'output',subfolder:'AIGC项目',filename:'frame.png'}]};
+  h.app.state.jobs.push(job);
+  assert.equal((await h.post(path,{})).status,404);
+  await writeFile(resolve(dir,'frame.png'),Buffer.from('original'));
+  const first=await h.post(path,{});
+  assert.equal(first.status,200);
+  const img=await first.json();
+  assert.equal((await (await h.post(path,{})).json()).id,img.id);
+  assert.deepEqual(await readdir(dir),['frame.png']);
+  assert.equal(h.app.state.uploads[img.id].file.filename,'frame.png');
+  job.outputs[0].kind='video';
+  assert.equal((await h.post(path,{})).status,404);
+  job.outputs[0].kind='image';
+  job.deletedAt=new Date().toISOString();
+  assert.equal((await h.post(path,{})).status,404);
+  assert.equal((await h.post('/api/jobs/'+randomUUID()+'/image-input',{})).status,404);
+});
+
+test('a project saves its image model and sends the exact preset and reference to the paused queue',async t=>{
+  const h=await harness(t);
+  const project=await threeShotProject(h);
+  project.production={frameModel:'flux3',frameQuality:'detail2k',frameAspect:'portrait'};
+  const saved=await h.post('/api/projects/'+project.id,project);
+  assert.equal(saved.status,200,await saved.text());
+  assert.equal(h.app.state.projects[0].production.frameModel,'flux3');
+  await h.post('/api/batch-queue/pause',{paused:true});
+  const response=await h.post('/api/projects/'+project.id+'/batch',{kind:'image',requestId:randomUUID(),shotIds:[project.shots[0].id]});
+  assert.equal(response.status,201);
+  const [{input}]=await response.json();
+  assert.equal(input.template,'flux3');
+  assert.equal(input.finish,'kandinsky');
+  assert.equal(input.size,'1152x2048');
+  assert.equal(input.images.length,1);
+  assert.match(input.prompt,/<ref_image_0>/);
+  assert.equal(h.engine.submitted.length,0);
+});
+
 test('foreign origins, fake images, unregistered uploads and empty prompts are rejected', async t => {
   const h = await harness(t);
   assert.equal((await h.post('/api/jobs', {}, { Origin: 'https://example.com' })).status, 403);

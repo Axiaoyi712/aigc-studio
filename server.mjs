@@ -14,7 +14,9 @@ import { createAssistant } from './assistant.mjs';
 import { createStorage } from './storage.mjs';
 import { createUpscaler } from './upscale.mjs';
 import {createMediaLifecycle} from './media-lifecycle.mjs';
-import {uploadFile} from './uploads.mjs';
+import {uploadFile, uploadPath} from './uploads.mjs';
+import { upscaleSize } from './image-workflows.mjs';
+import { compositionModels, finishOptions } from './public/composition.js';
 import {createAssetCatalog} from './asset-catalog.mjs';
 import {createFolderSync} from './folder-sync.mjs';
 import {createExternalFrames} from './external-frames.mjs';
@@ -99,7 +101,7 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
     const primary = primaryOutput(job);
     return { ...job, outputs: (job.outputs ?? []).map(file => ({ ...file, url: `/api/media/${job.id}/${file.index}${file.contentVersion?'?v='+file.contentVersion:''}` })).sort((a, b) => Number(b.index === primary?.index) - Number(a.index === primary?.index)) };
   }
-  function workflowSnapshot(prompt,source='submission') { return {version:'0.6.0',source,capturedAt:new Date().toISOString(),sha256:createHash('sha256').update(JSON.stringify(prompt)).digest('hex'),models:Object.values(prompt).flatMap(n=>['unet_name','clip_name','vae_name','lora_name'].filter(k=>n.inputs[k]).map(k=>n.inputs[k])),graph:structuredClone(prompt)}; }
+  function workflowSnapshot(prompt,source='submission') { return {version:'0.6.0',source,capturedAt:new Date().toISOString(),sha256:createHash('sha256').update(JSON.stringify(prompt)).digest('hex'),models:Object.values(prompt).flatMap(n=>['unet_name','clip_name','vae_name','lora_name','model_name'].filter(k=>n.inputs[k]).map(k=>n.inputs[k])),graph:structuredClone(prompt)}; }
   function mediaOutputs(history) {
     const files = [];
     for (const output of Object.values(history.outputs ?? {})) {
@@ -180,6 +182,10 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
     try { input = parseRequest(body); } catch (error) { throw fault(error.message); }
     if(input.template==='h3-reference'&&!config.enableRef2VA)throw fault('Ref2VA 尚未通过本机验证，暂不能生成。');
     const images = input.images.map(id => { if (!state.uploads[id]) throw fault('请重新上传所需图片。'); return storage.imageName(context.projectId,id); });
+    if (input.edge) {
+      const meta = externalFrames.inspect(uploadPath(config, state.uploads[input.images[0]]));
+      try { Object.assign(input, upscaleSize(meta, input.edge)); } catch (error) { throw fault(error.message); }
+    }
     const id = body.requestId ?? randomUUID();
     if (!/^[a-f0-9-]{36}$/.test(id)) throw fault('任务编号无效。');
     const graph = await loadGraph(appRoot, input.template);
@@ -201,7 +207,10 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
       if (queue.queue_running.length || queue.queue_pending.length) throw fault('ComfyUI 正在处理其他任务，请稍后再试。', 409);
       const template = templates.find(item => item.id === input.template);
       await assistant.release();
-      const job = { id, ...input, ...context, workflowSnapshot:workflowSnapshot(prompt), title: template.name, section: template.section, status: 'submitting', createdAt: new Date().toISOString(), outputs: [] };
+      let title = input.composition ? '角色合成 · ' + compositionModels[input.composition.model] : template.name;
+      if (input.finish) title += ' · ' + finishOptions[input.finish].split(' · ').at(-1);
+      if (input.edge) title += ' · ' + (input.edge === 2048 ? '2K' : '4K');
+      const job = { id, ...input, ...context, workflowSnapshot:workflowSnapshot(prompt), title, section: template.section, status: 'submitting', createdAt: new Date().toISOString(), outputs: [] };
       state.jobs.unshift(job); save(); connectEvents();
       try {
         const result = await post('/prompt', { prompt, prompt_id: id, client_id: clientId });
@@ -219,7 +228,7 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
   const projectFiles = createProjectFiles({state,save,config,appRoot,dataRoot,send,readBody});
   const assistant = createAssistant({config,state,save,dataRoot,json,send,readBody,isGenerating:()=>submitting||projects.isExporting()||upscale.busy()||state.jobs.some(j=>activeStates.has(j.status))});
   const upscale=createUpscaler({state,save,config,appRoot,send,readBody,json,post,publicJob,isBusy:()=>submitting||projects.isExporting()||state.jobs.some(j=>activeStates.has(j.status))||state.batchQueue.some(q=>['waiting','dispatched'].includes(q.status)),release:()=>assistant.release()});
-  const composer = createRoleComposer({ state, config, dataRoot, save, send, readBody, submitJob, publicJob, lifecycle, storage, isBusy: () => submitting || upscale.busy() || projects.isExporting() || state.jobs.some(j => activeStates.has(j.status)) || state.batchQueue.some(q => ['waiting', 'dispatched'].includes(q.status)) });
+  const composer = createRoleComposer({ state, config, dataRoot, appRoot, save, send, readBody, submitJob, publicJob, lifecycle, storage, isBusy: () => submitting || upscale.busy() || projects.isExporting() || state.jobs.some(j => activeStates.has(j.status)) || state.batchQueue.some(q => ['waiting', 'dispatched'].includes(q.status)) });
   save();
   const timer = setInterval(() => { connectEvents(); if(!submitting&&!upscale.busy()&&!projects.isExporting()&&!state.jobs.some(j=>activeStates.has(j.status))&&!state.batchQueue.some(q=>['waiting','dispatched'].includes(q.status))){try{if(folderSync.scan())save();}catch(error){state.folderSync={error:error.message,checkedAt:new Date().toISOString()};console.error('媒体同步暂未完成：',error.message);}} void projects.tick(); }, 3000);
   timer.unref();
@@ -257,10 +266,11 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
         const result = [];
         for (const template of templates.filter(item => !item.internal)) {
           const graph = await loadGraph(appRoot, template.id);
-          const sample = { template: template.id, prompt: template.defaultPrompt, seed: 42, size: '512x512', images: Array(template.images).fill('example.png') };
+          const sample = { template: template.id, prompt: template.defaultPrompt, seed: 42, size: template.upscale ? '1152x2048' : '512x512', scale: 2, creativity: 2, images: Array(template.flexible ? 1 : template.images).fill('example.png') };
           const issues = info ? checkGraph(compileGraph(graph, sample, 'check'), info) : ['生成引擎未连接'];
           if(template.experimental&&!config.enableRef2VA)issues.push('实验路径尚未启用本机验收。');
-          result.push({ ...template, available: !issues.length, issues });
+          const expandAvailable = !!(info && template.expand && !checkGraph(compileGraph(graph, { ...sample, expand: true }, 'check'), info).length);
+          result.push({ ...template, available: !issues.length, issues, ...(template.expand ? { expandAvailable } : {}) });
         }
         return send(res, 200, result);
       }
@@ -281,6 +291,22 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
           save();
         }
         return send(res, 200, { deletedIds: jobIds, filesPreserved: false });
+      }
+      const reuse = url.pathname.match(/^\/api\/jobs\/([a-f0-9-]{36})\/image-input$/);
+      if (req.method === 'POST' && reuse) {
+        const job = state.jobs.find(j => j.id === reuse[1] && !j.deletedAt && j.status === 'success');
+        const file = primaryOutput(job);
+        const path = localMedia(config, file);
+        if (!path || file.type !== 'output' || file.kind !== 'image' || !existsSync(path)) throw fault('原图不存在或已移走，请重新选择。', 404);
+        const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[extname(path).toLowerCase()];
+        if (!type) throw fault('仅支持 PNG、JPEG、WebP 原图。');
+        let id = Object.keys(state.uploads).find(key => uploadPath(config, state.uploads[key]) === path);
+        if (!id) {
+          id = randomUUID();
+          state.uploads[id] = { file: { type: 'output', filename: file.filename, subfolder: file.subfolder || '' }, type };
+          save();
+        }
+        return send(res, 200, { id, url: '/api/uploads/' + id });
       }
       if (req.method === 'POST' && url.pathname === '/api/uploads') {
         const type = req.headers['content-type']?.split(';')[0];

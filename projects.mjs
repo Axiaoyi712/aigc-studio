@@ -131,7 +131,7 @@ export function createProjects({ state, save, submitJob, refresh, json, upstream
       if (kind === 'image') {
         const assets = plan.referenceIds.map(id => state.assets.find(asset => asset.id === id) ?? fail('参考素材已不存在。'));
         if (assets.length > 20) fail(`镜头「${shot.title}」的全部参考合计超过 20 张，请减少参考图。`);
-        input = { template: assets.length > 3 ? 'flux-multi' : ['z-image','flux-edit','flux-2ref','flux-3ref'][assets.length], prompt: plan.imagePrompt, images: assets.map(asset => asset.uploadId), seed: shot.seed, size: plan.size };
+        input = { template: plan.imageTemplate, finish: plan.finish, prompt: plan.imagePrompt, images: assets.map(asset => asset.uploadId), seed: shot.seed, size: plan.size };
         for (const asset of assets) { const upload=state.uploads[asset.uploadId]; if(!upload) fail('参考图上传记录缺失。'); requireMedia(config,uploadFile(upload)); }
       } else {
         if (selectedProject.videoTemplate === 'h3-reference' && plan.referenceIds.length > 3) fail('Ref2VA 实验视频最多使用 3 张资产参考加 1 张分镜图；20 张参考目前用于首帧生成。');

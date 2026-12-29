@@ -11,15 +11,20 @@ export function normalizeDirector(value = {}) {
   for(const key of ['start','end']) { result[key]={}; for(const field of Object.keys(stateFields)){result[key][field]=words(value[key]?.[field]);if(result[key][field].length>300)throw Error('连续性状态不超过 300 字。');} }
   return result;
 }
+export const frameModels = { auto: '自动 · Z-Image / FLUX.2（0–20 图）', flux3: 'FLUX 3 Image Klein · 写实', qwen21: 'Qwen-Image 2.1 Turbo · 非商业研究或评估', ideogram46: 'Ideogram 4.6 Dev · 编辑' };
+export const frameReferenceLimit = model => !model || model === 'auto' ? 20 : 10;
+export const frameQualities = { preview: '预览', standard: '标准', high: '高质量', detail2k: '2K · Kandinsky 精修', fast2k: '2K · Real-ESRGAN 快速', native2k: '原生 2K · 高显存占用' };
 export function normalizeProduction(value = {}, assets = []) {
   const result = {};
   for(const key of ['story','style','palette','lighting','location','time','ambience']){result[key]=words(value[key]);if(result[key].length>1200)throw Error('项目设定单项不超过 1200 字。');}
   result.environmentMode=value.environmentMode??'shot';
   if(!['shot','shared'].includes(result.environmentMode))throw Error('请选择按镜头设置环境，或全片同一环境。');
+  result.frameModel=value.frameModel??'auto';
+  if (!Object.hasOwn(frameModels,result.frameModel)) throw Error('首帧模型无效。');
   result.frameQuality=value.frameQuality??'standard';
   result.frameAspect=value.frameAspect??'video';
   result.exportSize=value.exportSize??'1280x720';
-  if(!['preview','standard','high'].includes(result.frameQuality)||!['video','square','landscape','portrait'].includes(result.frameAspect)||!['1280x720','720x1280','768x768','1920x1080','1080x1920'].includes(result.exportSize))throw Error('项目画幅或质量无效。');
+  if(!Object.hasOwn(frameQualities,result.frameQuality)||!['video','square','landscape','portrait'].includes(result.frameAspect)||!['1280x720','720x1280','768x768','1920x1080','1080x1920'].includes(result.exportSize))throw Error('项目画幅或质量无效。');
   result.referenceIds=value.referenceIds??[];
   if(!Array.isArray(result.referenceIds)||new Set(result.referenceIds).size!==result.referenceIds.length||result.referenceIds.some(id=>!assets.some(asset=>asset.id===id)))throw Error('项目参考素材无效。');
   result.referenceNotes={};
@@ -33,6 +38,7 @@ export function imageSize(project) {
   if(!project.production)return '512x512';
   const p=project.production;
   const aspect=p.frameAspect==='video' ? (project.video?.aspect==='source'?'square':project.video?.aspect||'square') : p.frameAspect;
+  if (['detail2k','fast2k','native2k'].includes(p.frameQuality)) return {square:'2048x2048',landscape:'2048x1152',portrait:'1152x2048'}[aspect];
   const sizes={preview:{square:'512x512',landscape:'768x432',portrait:'432x768'},standard:{square:'768x768',landscape:'1024x576',portrait:'576x1024'},high:{square:'1024x1024',landscape:'1280x720',portrait:'720x1280'}};
   return sizes[p.frameQuality][aspect];
 }

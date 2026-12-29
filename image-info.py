@@ -10,8 +10,9 @@ warnings.simplefilter("error", Image.DecompressionBombWarning)
 
 try:
     path = sys.argv[1]
-    if not 0 < os.path.getsize(path) <= 20 * 1024 * 1024:
-        raise ValueError("图片大小必须在 0～20MB 内。")
+    limit_mb = 64 if sys.argv[2:] == ["--refined-4k"] else 20
+    if not 0 < os.path.getsize(path) <= limit_mb * 1024 * 1024:
+        raise ValueError(f"图片大小必须在 0～{limit_mb}MB 内。")
     extensions = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
     expected = extensions.get(os.path.splitext(path)[1].lower())
     if expected is None:
@@ -27,6 +28,8 @@ try:
         image.verify()
     with Image.open(path) as image:
         image.load()
+        if image.getexif().get(274) in (5, 6, 7, 8):
+            width, height = height, width
     print(json.dumps({"width": width, "height": height, "format": expected}))
 except Exception as error:
     print(str(error), file=sys.stderr)

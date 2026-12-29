@@ -1,43 +1,28 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep, extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { normalizeComposition, composeReferencePrompt } from './public/composition.js';
 import { projectAssets } from './asset-catalog.mjs';
 import { uploadPath } from './uploads.mjs';
+import { createReferenceLibrary } from './reference-library.mjs';
 
 const fault = (message, status = 400) => Object.assign(Error(message), { status });
 const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
-export function createRoleComposer({ state, config, dataRoot, save, send, readBody, submitJob, publicJob, lifecycle, isBusy, storage }) {
+export function createRoleComposer({ state, config, dataRoot, appRoot, save, send, readBody, submitJob, publicJob, lifecycle, isBusy, storage }) {
   state.compositionRecipes ??= [];
   state.compositionReferences ??= [];
   const output = resolve(config.comfyRoot, 'output');
-  const libraryRoot = resolve(output, 'AIGC项目', '公共素材库', '参考图库');
-  function records() {
-    const path = resolve(dataRoot, 'reference-library.json');
-    return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).records || [] : [];
-  }
-  function libraryPath(record) {
-    const path = resolve(output, record.file || '');
-    if (!mime[extname(path).toLowerCase()] || !path.startsWith(libraryRoot + sep) || !existsSync(path) || !realpathSync(path).startsWith(realpathSync(libraryRoot) + sep)) throw fault('参考图已删除或移动，请重新导入。', 404);
-    const stat = statSync(path);
-    if (!stat.isFile() || stat.size === 0 || stat.size > 20 * 1024 * 1024) throw fault('参考图片无效。');
-    return path;
-  }
-  function library() {
-    return records().flatMap(record => {
-      try { libraryPath(record); } catch { return []; }
-      const { file, ...item } = record;
-      return [{ ...item, url: '/api/composer/library/' + encodeURIComponent(record.id) + '/image' }];
-    });
-  }
+  const references = createReferenceLibrary({ config, dataRoot, appRoot });
+  const records = references.records, libraryPath = references.path, library = references.list;
   function ensureReferences(composition) {
-    const paths = new Set();
+    const paths = new Map();
     for (const ref of composition.references) {
       const path = uploadPath(config, state.uploads[ref.uploadId]);
       if (!path || !existsSync(path)) throw fault(`${ref.name}的原图已删除或移动，请重新选择。`, 409);
       const key = realpathSync(path).toLowerCase();
-      if (paths.has(key)) throw fault('同一张原图请只放在一个参考槽，避免用途冲突。');
-      paths.add(key);
+      const previous = paths.get(key);
+      if (previous && [previous, ref.role].sort().join(',') !== 'outfit,outfitB') throw fault('同一张原图仅可在 A、B 的服装槽共用，其他用途请使用不同参考。');
+      paths.set(key, ref.role);
     }
   }
   function normalized(value) {
@@ -91,28 +76,29 @@ export function createRoleComposer({ state, config, dataRoot, save, send, readBo
     if (req.method !== 'POST') throw fault('接口不存在。', 404);
     const body = JSON.parse((await readBody(req)).toString('utf8'));
     if (url.pathname === '/api/composer/references') {
-      if (!['person', 'personB', 'outfit', 'pose', 'scene'].includes(body.role)) throw fault('请选择参考用途。');
+      if (!['person', 'personB', 'outfit', 'outfitB', 'pose', 'scene'].includes(body.role)) throw fault('请选择参考用途。');
       if (!existsSync(uploadPath(config, state.uploads[body.uploadId]) || '')) throw fault('图片不存在，请重新上传。');
       const p = body.projectId ? project(body.projectId) : null;
       const name = String(body.name || '').trim();
       if (!name || name.length > 80) throw fault('参考名称为 1～80 字。');
-      const item = { id: randomUUID(), role: body.role === 'personB' ? 'person' : body.role, uploadId: body.uploadId, name, projectId: body.projectId || null };
+      const item = { id: randomUUID(), role: ({ personB: 'person', outfitB: 'outfit' })[body.role] || body.role, uploadId: body.uploadId, name, projectId: body.projectId || null };
       const source = uploadPath(config, state.uploads[body.uploadId]);
       const alreadyUsed = [...state.assets, ...state.compositionReferences].some(r => uploadPath(config, state.uploads[r.uploadId]) === source);
       if (p && !alreadyUsed && source.startsWith(resolve(output, 'AIGC项目', '公共素材库', '上传') + sep)) {
-        const folder = { person: '角色', personB: '角色', outfit: '道具', pose: '姿势参考', scene: '场景' }[body.role];
+        const folder = { person: '角色', personB: '角色', outfit: '道具', outfitB: '道具', pose: '姿势参考', scene: '场景' }[body.role];
         storage.relocate(source, resolve(storage.projectFolder(p), folder, '合成参考', body.uploadId + extname(source)));
       }
       state.compositionReferences.push(item); save(); send(res, 201, item); return true;
     }
     if (url.pathname === '/api/composer/library/use') {
-      const record = records().find(r => r.id === body.id);
-      if (!record) throw fault('参考图不存在。', 404);
-      libraryPath(record);
+      const previous = records().find(r => r.id === body.id);
+      const record = await references.ensureOriginal(body.id);
       const file = { type: 'output', subfolder: record.file.split('/').slice(0, -1).join('/'), filename: record.file.split('/').at(-1) };
+      if (previous.file !== record.file) for (const upload of Object.values(state.uploads)) if ([upload.file?.subfolder, upload.file?.filename].filter(Boolean).join('/') === previous.file) { upload.file = { ...file }; upload.type = mime[extname(file.filename).toLowerCase()]; }
       let pair = Object.entries(state.uploads).find(([, u]) => u.file?.type === file.type && u.file?.subfolder === file.subfolder && u.file?.filename === file.filename);
-      if (!pair) { pair = [randomUUID(), { file, type: mime[extname(file.filename).toLowerCase()], libraryId: record.id }]; state.uploads[pair[0]] = pair[1]; save(); }
-      send(res, 200, { uploadId: pair[0], name: record.name, url: '/api/composer/library/' + encodeURIComponent(record.id) + '/image' }); return true;
+      if (!pair) { pair = [randomUUID(), { file, type: mime[extname(file.filename).toLowerCase()], libraryId: record.id }]; state.uploads[pair[0]] = pair[1]; }
+      save();
+      send(res, 200, { uploadId: pair[0], name: record.name, url: '/api/composer/library/' + encodeURIComponent(record.id) + '/image?v=' + encodeURIComponent(record.sha256 || '') }); return true;
     }
     if (url.pathname === '/api/composer/recipes') {
       const name = String(body.name || '').trim();

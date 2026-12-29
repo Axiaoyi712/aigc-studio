@@ -76,6 +76,23 @@ test('managed generated images become aliases without changing the original job 
  assert.notEqual(first.id,generated.id);assert.equal(first.id,second.id);assert.equal(first.externalFrame.sourceJobId,generated.id);assert.equal(generated.template,'flux-edit');assert.equal(generated.source,undefined);assert.equal(localMedia(h.config,file),localMedia(h.config,primaryOutput(first)));assert.equal(h.shot.imageHistory.length,1);
 });
 
+test('4K refinements over 20MB remain selectable and reusable without relaxing external imports',options,async t=>{
+ const h=fixture(t),folder=resolve(h.storage.shotFolder(h.project,h.shot),'首帧');mkdirSync(folder,{recursive:true});
+ const file={index:0,kind:'image',type:'output',subfolder:relative(resolve(h.config.comfyRoot,'output'),folder).split(sep).join('/'),filename:'refine.png'};
+ const path=localMedia(h.config,file),bytes=Buffer.concat([png(4096,4096),Buffer.alloc(20*1024*1024)]);
+ writeFileSync(path,bytes);
+ const route='/api/projects/'+h.project.id+'/frames/',job={id:randomUUID(),template:'kandinsky',edge:4096,section:'image',status:'success',outputs:[file]};
+ assert.throws(()=>h.frames.inspect(path),/20MB/);
+ h.state.jobs.push(job);
+ assert.ok((await h.request(route+'sources',null,'GET')).body.some(item=>item.id===job.id));
+ const frame=(await h.request(route+'import',{shotId:h.shot.id,jobId:job.id})).body.frame;
+ assert.equal(frame.size,'4096x4096');
+ assert.equal(localMedia(h.config,primaryOutput(frame)),localMedia(h.config,file));
+ h.frames.approve(h.project,h.shot,h.state.jobs.find(j=>j.id===frame.id));
+ assert.equal(h.shot.confirmedFrameJobId,frame.id);
+ await assert.rejects(h.request(route+'import',{shotId:h.shot.id,localPath:h.source('other.png',bytes)}),/20MB/);
+});
+
 test('approval rechecks decoded bytes and rejects images changed since import',options,async t=>{
  const h=fixture(t),job=(await h.request(`/api/projects/${h.project.id}/frames/import`,{shotId:h.shot.id,localPath:h.source()})).body.frame;
  const path=localMedia(h.config,primaryOutput(job));writeFileSync(path,png(64,64));assert.throws(()=>h.frames.approve(h.project,h.shot,h.state.jobs.find(j=>j.id===job.id)),/已更改/);assert.equal(h.shot.confirmedFrameJobId,null);

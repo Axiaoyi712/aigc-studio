@@ -2,6 +2,7 @@ import { openProjects, closeProjects } from './projects.js';
 import { upscaleMarkup,upscaleClick } from './upscale.js';
 import { showPromptPicker, openPromptPage } from './prompts.js';
 import { createRoleComposerUI } from './role-composer.js';
+import { compositionSizes, sizeLabel, finishOptions, outputHint, imageStage } from './composition.js';
 import { cameras, actions, styles, normalizeVideoOptions, composeVideoPrompt, videoDurations, videoProfileLabels, videoResolutionLabel,videoSpecification } from './video-options.js';
 localStorage.removeItem('aigc-video-mode');
 const $ = selector => document.querySelector(selector);
@@ -23,6 +24,33 @@ let polling = false;
 const selectedWorks = new Set();
 let deletingWorks = false;
 let imageMode = 'ordinary';
+const promptDrafts = new Map();
+const keyFor = template => template.flexible ? 'multi-image' : template.upscale ? 'refine' : template.id;
+const choicesKey = () => section === 'image' && imageMode === 'refine' ? 'refine' : section;
+$('#size').innerHTML = ['512x512', ...compositionSizes].map(size => '<option value="' + size + '">' + sizeLabel(size) + '</option>').join('');
+$('#finish').innerHTML = Object.entries(finishOptions).map(([id, label]) => '<option value="' + id + '">' + label + '</option>').join('');
+function imageSettings() {
+  const t = currentTemplate();
+  if (!t || section === 'video') return;
+  const size = $('#size').value;
+  $('#finish-row').hidden = !size.includes('2048');
+  $('#size-help').textContent = outputHint(size, $('#finish').value);
+  $('#snapback-row').hidden = t.id !== 'ideogram46' || imagesFor(t).length !== 1;
+  $('#expand-row').hidden = !t.expand;
+  $('#expand-prompt').disabled = !t.expandAvailable;
+  $('#expand-row').title = t.expandAvailable ? '' : '扩写模型暂不可用，可直接填写提示词生成';
+  $('#image-enhancers').hidden = $('#snapback-row').hidden && $('#expand-row').hidden;
+  if (t.upscale) {
+    const thumb = $('#uploads img');
+    const w = thumb?.naturalWidth, h = thumb?.naturalHeight;
+    const edge = Number($('#refine-edge').value), scale = edge / Math.max(w, h);
+    $('#refine-spec').textContent = !w ? '上传原图，或在作品上点击“高清精修”。' :
+      scale < 1 ? '原图长边超过目标，请选择更高一档。' :
+      '原图 ' + w + ' × ' + h + ' → ' + Math.round(w * scale) + ' × ' + Math.round(h * scale) + '。' + (edge > 2048 ? '4K 分块处理较慢。' : '');
+  }
+}
+for (const id of ['#size', '#finish', '#refine-edge']) $(id).addEventListener('change', () => { imageSettings(); updateButton(); });
+$('#uploads').addEventListener('load', () => { imageSettings(); updateButton(); }, true);
 function videoBase(template) { return template.maxImages||template.images === 2 ? template.defaultPrompt : '基于首帧画面，保持主体的外观、服装和场景一致，动作自然连贯。'; }
 function optionSelect(key, label, choices, value) { return `<label>${label}<select data-video="${key}">${Object.entries(choices).map(([id, name]) => `<option value="${id}" ${String(value) === id ? 'selected' : ''}>${name}</option>`).join('')}</select></label>`; }
 function renderVideoOptions() {
@@ -72,22 +100,40 @@ function syncImageMode() {
 function setImageMode(mode, target) {
   imageMode = mode; syncImageMode();
   if (mode === 'compose') void composer.open(target).catch(error => notice(error.message, true));
+  else showTemplates();
 }
 $('#image-modes').addEventListener('click', event => { const button = event.target.closest('[data-image-mode]'); if (button) setImageMode(button.dataset.imageMode); });
 document.addEventListener('open-role-composer', event => { switchSection('image'); setImageMode('compose', event.detail); window.scrollTo({ top: 0, behavior: 'smooth' }); });
 function currentTemplate() { return templates.find(item => item.id === $('#template').value); }
 function imagesFor(template) {
-  if (!uploaded.has(template.id)) uploaded.set(template.id, Array(template.images).fill(null));
-  return uploaded.get(template.id);
+  const key = keyFor(template);
+  if (!uploaded.has(key)) uploaded.set(key, Array(template.images).fill(null));
+  return uploaded.get(key);
 }
 function updateButton() {
-  composer.update({ jobs, connected, available: !!templates.find(t => t.id === 'flux-3ref')?.available });
+  composer.update({ jobs, connected, templates });
   const template = currentTemplate();
   const busy = jobs.some(job => active.has(job.status));
-  $('#generate').disabled = !connected || !template?.available || sending || uploading > 0 || busy || imagesFor(template).some(image => !image);
-  $('#generate-label').textContent = sending ? '正在提交…' : busy ? '任务处理中…' : section === 'video' ? '开始生成视频' : '开始生成图片';
+  const finish = section !== 'video' && !template?.upscale && $('#size').value.includes('2048') ? $('#finish').value : 'native';
+  const missingFinish = finish !== 'native' && !templates.find(t => t.id === finish)?.available;
+  const source = template?.upscale && $('#uploads img');
+  const tooLarge = source && Math.max(source.naturalWidth, source.naturalHeight) > Number($('#refine-edge').value);
+  $('#generate').disabled = !connected || !template?.available || sending || uploading > 0 || busy || missingFinish || tooLarge || imagesFor(template).some(image => !image);
+  if (template) {
+    const issues = missingFinish ? [...template.issues, '所选精修模型不可用，请切换输出方式。'] : template.issues;
+    $('#template-issues').hidden = !issues.length;
+    $('#template-issues').textContent = issues.join('\n');
+  }
+  $('#generate-label').textContent = sending ? '正在提交…' : busy ? '任务处理中…' : section === 'video' ? '开始生成视频' : template?.upscale ? '开始精修图片' : '开始生成图片';
 }
 function uploadMarkup(template) {
+  if (template.flexible) {
+    const items = imagesFor(template);
+    return `<div class="image-refs-title">参考图片 <span>${items.length} / ${template.maxImages} · 选填</span></div>
+      <div class="image-refs">${items.map((item, i) => `<div><label class="upload-card" for="upload-${i}"><img src="${escape(item.url)}" alt="图${i + 1}"><span class="file-overlay">图${i + 1} · 更换</span><input class="file-input" id="upload-${i}" type="file" data-upload="${i}" accept="image/png,image/jpeg,image/webp"></label><button type="button" data-remove-ref="${i}" aria-label="移除图${i + 1}">×</button></div>`).join('')}
+      ${items.length < template.maxImages ? '<label class="upload-card" for="add-refs"><span class="upload-plus">＋</span><span>添加参考图</span><input class="file-input" id="add-refs" type="file" data-upload="add" accept="image/png,image/jpeg,image/webp" multiple></label>' : ''}</div>
+      <p class="field-help">可多选或拖入图片，每张最大 20MB。按图号描述用途，移除后会重新编号。</p>`;
+  }
   if (!template.images) return '';
   const names = template.maxImages ? ['上传主体参考（多参考请在镜头项目设置）'] : template.images === 3 ? ['正面参考', '侧面参考', '全身参考'] : template.images === 2 ? (section === 'video' ? ['视频首帧', '视频尾帧'] : ['参考图片 1', '参考图片 2']) : [section === 'video' ? '上传视频首帧' : '上传原图'];
   const items = imagesFor(template);
@@ -96,22 +142,40 @@ function uploadMarkup(template) {
 function renderTemplate() {
   const template = currentTemplate();
   if (!template) return;
-  selectedTemplates[section] = template.id;
+  selectedTemplates[choicesKey()] = template.id;
   $('#template-description').textContent = template.description;
-  $('#prompt').value = section === 'video' ? videoBase(template) : template.defaultPrompt;
+  $('#prompt').value = section === 'video' ? videoBase(template) : promptDrafts.get(keyFor(template)) ?? template.defaultPrompt;
+  $('#prompt').placeholder = template.flexible ? '例如，图1提供人物，图2提供服装，图3提供场景。人物坐在窗边，清晨自然光，中景平视。' : '描述主体、动作与环境…';
+  $('#reset-prompt').textContent = template.flexible ? '清空描述' : '↺ 恢复示例描述';
   $('#prompt-count').textContent = `${$('#prompt').value.length} / 6000`;
   $('#uploads').innerHTML = uploadMarkup(template);
-  if(template.maxImages)$('#uploads .field-label').textContent='主体参考（不强制作为首帧）';
-  $('#size-row').hidden = section === 'video';
+  if (template.maxImages && section === 'video') $('#uploads .field-label').textContent = '主体参考（不强制作为首帧）';
+  const refine = !!template.upscale;
+  $('#size-row').hidden = section === 'video' || refine;
+  $('#image-enhancers').hidden = true;
+  $('#refine-settings').hidden = !refine;
+  $('#refine-level-row').hidden = template.id !== 'kandinsky';
+  for (const selector of ['#choose-prompt','label[for="prompt"]','#prompt','.prompt-tools','#create-form .advanced']) $(selector).hidden = refine;
+  $('#prompt').disabled = $('#seed').disabled = refine;
+  $('#expand-prompt').checked = false;
+  imageSettings();
   $('#video-specs').hidden = section !== 'video';
   $('#video-options').hidden = section !== 'video';
   $('#video-option-help').hidden = section !== 'video';
   $('#final-prompt-preview').hidden = section !== 'video';
   if (section === 'video') { renderVideoOptions(); updatePromptPreview(); }
-  $('#template-issues').hidden = !template.issues.length;
-  $('#template-issues').textContent = template.issues.join('\n');
-  $('#submit-help').textContent = section === 'video' ? '首次加载模型可能较慢，请保持 ComfyUI 运行。' : '先生成候选图片，满意后可用作视频首帧。';
+  $('#submit-help').textContent = section === 'video' ? '首次加载模型可能较慢，请保持 ComfyUI 运行。' : refine ? '原图保留，精修结果另存为一个新版本。' : '先生成候选图片，满意后可用作视频首帧。';
   updateButton();
+}
+function showTemplates() {
+  const choices = templates.filter(item => item.section === section && !!item.upscale === (choicesKey() === 'refine'));
+  $('#template').innerHTML = choices.map(item => `<option value="${item.id}">${escape(item.name)}${item.available ? '' : ' · 暂不可用'}</option>`).join('');
+  const previous = selectedTemplates[choicesKey()];
+  const initial = choices.find(t => t.id === previous) || choices.find(t => t.id === 'flux3' && t.available) || choices.find(t => t.available) || choices[0];
+  if (!initial) return;
+  if (!previous && initial.flexible) $('#size').value = '576x1024';
+  $('#template').value = initial.id;
+  renderTemplate();
 }
 function switchSection(value) {
   section = value;
@@ -145,10 +209,7 @@ function switchSection(value) {
   $('#page-subtitle').textContent = subtitles[value];
   $('#preview-footer-text').textContent = value === 'video' ? 'IMAGE → VIDEO' : 'IDEA → IMAGE';
   if (value !== 'works') {
-    const choices = templates.filter(item => item.section === value);
-    $('#template').innerHTML = choices.map(item => `<option value="${item.id}">${escape(item.name)}</option>`).join('');
-    if (selectedTemplates[value]) $('#template').value = selectedTemplates[value];
-    renderTemplate();
+    showTemplates();
     selectedJob = jobs.find(job => job.section === value)?.id;
     lastPreview = '';
     renderPreview();
@@ -173,7 +234,12 @@ async function checkConnection(reloadTemplates = false) {
     templates = await api('/api/templates');
     if (!$('#template').options.length && !['projects', 'prompts'].includes(section)) switchSection(section);
     else {
+      for (const opt of $('#template').options) {
+        const item = templates.find(t => t.id === opt.value);
+        if (item) opt.textContent = item.name + (item.available ? '' : ' · 暂不可用');
+      }
       if (previous) $('#template').value = previous;
+      imageSettings();
       const template = currentTemplate();
       if (template) { $('#template-issues').hidden = !template.issues.length; $('#template-issues').textContent = template.issues.join('\n'); }
     }
@@ -187,19 +253,50 @@ async function uploadFile(file) {
   if (!response.ok) throw new Error(result.error);
   return result;
 }
-$('#uploads').addEventListener('change', async event => {
-  const input = event.target;
-  if (!input.matches('[data-upload]') || !input.files[0]) return;
-  const template = currentTemplate();
-  const index = Number(input.dataset.upload);
+function drawUploads(template) {
+  $('#uploads').innerHTML = uploadMarkup(template);
+  imageSettings();
+  updateButton();
+}
+async function addFiles(files, slot) {
+  const t = currentTemplate();
+  if (!files.length || uploading || !t) return;
+  const items = imagesFor(t);
+  if (slot === 'add' && items.length + files.length > t.maxImages) return notice('最多可选 ' + t.maxImages + ' 张参考图，请减少后再试。', true);
+  if (slot !== 'add' && files.length !== 1) return notice('此位置只需一张图片。', true);
   uploading++;
   updateButton();
   try {
-    imagesFor(template)[index] = await uploadFile(input.files[0]);
-    if (currentTemplate()?.id === template.id) $('#uploads').innerHTML = uploadMarkup(template);
-    notice('图片已准备好，可以继续填写描述。');
+    for (const file of files) {
+      const image = await uploadFile(file);
+      if (slot === 'add') items.push(image);
+      else items[Number(slot)] = image;
+    }
+    notice(t.upscale ? '已选择原图，请确认精修尺寸。' : '图片已准备好，可以继续填写描述。');
   } catch (error) { notice(error.message, true); }
-  finally { uploading--; updateButton(); }
+  finally {
+    uploading--;
+    if (currentTemplate() && imagesFor(currentTemplate()) === items) drawUploads(currentTemplate());
+    else updateButton();
+  }
+}
+$('#uploads').addEventListener('change', event => {
+  const input = event.target;
+  if (input.matches('[data-upload]')) void addFiles([...input.files], input.dataset.upload);
+});
+$('#uploads').addEventListener('click', event => {
+  const button = event.target.closest('[data-remove-ref]');
+  if (!button || uploading) return;
+  const t = currentTemplate();
+  imagesFor(t).splice(Number(button.dataset.removeRef), 1);
+  drawUploads(t);
+});
+$('#uploads').addEventListener('dragover', event => event.preventDefault());
+$('#uploads').addEventListener('drop', event => {
+  event.preventDefault();
+  const t = currentTemplate();
+  if (t?.flexible) void addFiles([...event.dataTransfer.files], 'add');
+  else if (t?.images === 1) void addFiles([...event.dataTransfer.files], '0');
 });
 $('#create-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -208,7 +305,12 @@ $('#create-form').addEventListener('submit', async event => {
   sending = true;
   updateButton();
   try {
-    const job = await post('/api/jobs', { requestId: crypto.randomUUID(), template: template.id, prompt: $('#prompt').value, images: imagesFor(template).map(image => image.id), seed: $('#seed').value, size: $('#size').value, ...(section === 'video' ? { video: selectedVideo() } : {}) });
+    const job = await post('/api/jobs', { requestId: crypto.randomUUID(), template: template.id, prompt: $('#prompt').value, images: imagesFor(template).map(image => image.id), seed: $('#seed').value, size: $('#size').value,
+      ...(section === 'video' ? { video: selectedVideo() } : template.upscale
+        ? { edge: Number($('#refine-edge').value), creativity: Number($('#refine-level').value) }
+        : { finish: $('#finish-row').hidden ? 'native' : $('#finish').value,
+          expand: !!template.expandAvailable && $('#expand-prompt').checked,
+          snapback: !$('#snapback-row').hidden && $('#snapback').checked }) });
     selectedJob = job.id;
     notice(job.status === 'failed' ? job.error : '任务已提交。模型加载阶段可能没有采样百分比，请耐心等待。', job.status === 'failed');
     await refreshJobs();
@@ -218,7 +320,7 @@ $('#create-form').addEventListener('submit', async event => {
 });
 function actionMarkup(job) {
   const file = job.outputs?.[0];
-  return `<div class="task-actions"><button type="button" data-open-work-folder="${job.id}">打开所在文件夹</button>${file ? `<a href="${file.url}" target="_blank" rel="noopener">查看原文件</a>${file.kind === 'image' ? `<button type="button" data-use="${job.id}">用作视频首帧 ↗</button>` : ''}` : ''}${upscaleMarkup(job,jobs)}${active.has(job.status) ? `<button type="button" class="cancel" data-cancel="${job.id}">停止此任务</button>` : `<button type="button" class="delete-work" data-delete-work="${job.id}" title="彻底删除文件，并清理所有项目中的对应引用">删除</button>`}</div>`;
+  return `<div class="task-actions"><button type="button" data-open-work-folder="${job.id}">打开所在文件夹</button>${file ? `<a href="${file.url}" target="_blank" rel="noopener">查看原文件</a>${file.kind === 'image' ? `<button type="button" data-edit-image="${job.id}">继续编辑</button><button type="button" data-refine-image="${job.id}">高清精修</button>${job.edge && job.images?.[0] ? `<button type="button" data-compare-image="${job.id}">对比原图</button>` : ''}<button type="button" data-use="${job.id}">用作视频首帧 ↗</button>` : ''}` : ''}${upscaleMarkup(job,jobs)}${active.has(job.status) ? `<button type="button" class="cancel" data-cancel="${job.id}">停止此任务</button>` : `<button type="button" class="delete-work" data-delete-work="${job.id}" title="彻底删除文件，并清理所有项目中的对应引用">删除</button>`}</div>`;
 }
 function renderPreview() {
   const job = jobs.find(item => item.id === selectedJob);
@@ -240,8 +342,8 @@ function renderPreview() {
     else $('#preview').innerHTML = '<div class="empty-state"><div class="frame-symbol"><span>▧</span></div><h2>画面正在酝酿</h2><p>模型加载与生成过程中<br>你可以在下方查看任务状态</p></div>';
     lastPreview = key;
   }
-  const progress = job.progress;
-  $('#task-status').innerHTML = `<div class="status-heading"><span>${escape(job.title)}</span><span class="badge ${job.status === 'failed' ? 'failed' : ''}">${statusNames[job.status]}</span></div>${active.has(job.status) && progress ? `<p>当前采样：${progress.value} / ${progress.max}（采样阶段进度）</p><progress value="${progress.value}" max="${progress.max}" aria-label="采样阶段进度"></progress>` : ''}<p>${escape(job.error || (job.status === 'success' ? '生成完成，可以预览或保存成品。' : job.status === 'running' ? `正在执行${job.node ? `节点 ${job.node}` : '工作流'}。加载模型、编码和解码阶段可能暂时没有百分比。` : job.status === 'queued' ? '任务已进入引擎队列。' : job.status === 'cancelled' ? '任务已停止。' : '正在核对任务状态。'))}</p>${actionMarkup(job)}`;
+  const progress = job.progress, stage = imageStage(job);
+  $('#task-status').innerHTML = `<div class="status-heading"><span>${escape(job.title)}</span><span class="badge ${job.status === 'failed' ? 'failed' : ''}">${statusNames[job.status]}</span></div>${active.has(job.status) && progress ? `<p>${escape(stage || '当前采样')}：${progress.value} / ${progress.max}（本阶段进度）</p><progress value="${progress.value}" max="${progress.max}" aria-label="当前阶段进度"></progress>` : ''}<p>${escape(job.error || (job.status === 'success' ? '生成完成，可以预览或保存成品。' : job.status === 'running' ? `正在${stage || (job.node ? `执行节点 ${job.node}` : '执行工作流')}。加载模型、编码和解码阶段可能暂时没有百分比。` : job.status === 'queued' ? '任务已进入引擎队列。' : job.status === 'cancelled' ? '任务已停止。' : '正在核对任务状态。'))}</p>${actionMarkup(job)}`;
 }
 function renderJobs() {
   const visible = section === 'works' ? jobs : jobs.slice(0, 3);
@@ -339,30 +441,65 @@ document.addEventListener('click', async event => {
     catch (error) { notice(error.message, true); }
     finally { cancel.disabled = false; }
   }
-  const use = event.target.closest('[data-use]');
-  if (use) {
-    const file = jobs.find(job => job.id === use.dataset.use)?.outputs[0];
-    if (!file) return;
+  const compare = event.target.closest('[data-compare-image]');
+  if (compare) {
+    const job = jobs.find(j => j.id === compare.dataset.compareImage);
+    const dialog = $('#image-compare');
+    dialog.querySelector('section').innerHTML = `<figure><figcaption>精修前</figcaption><img alt="精修前原图" src="/api/uploads/${escape(job.images[0])}"></figure><figure><figcaption>精修版 · ${escape(job.size)}</figcaption><img alt="精修版" src="${escape(job.outputs[0].url)}"></figure>`;
+    dialog.querySelector('img').onerror = () => { dialog.querySelector('figcaption').textContent = '原图已删除或移动'; };
+    dialog.showModal();
+    return;
+  }
+  const use = event.target.closest('[data-use],[data-edit-image],[data-refine-image]');
+  if (use && !use.closest('.composer-gallery')) {
+    const { use: video, editImage, refineImage } = use.dataset;
+    const job = jobs.find(j => j.id === (video || editImage || refineImage));
+    if (!job?.outputs[0]) return;
     use.disabled = true;
     uploading++; updateButton();
     try {
-      const response = await fetch(file.url);
-      if (!response.ok) throw new Error('无法读取成品，请检查生成引擎连接。');
-      const blob = await response.blob();
-      const image = await uploadFile(new File([blob], 'first-frame.png', { type: blob.type }));
-      selectedTemplates.video = 'h3-fast';
-      uploaded.set('h3-fast', [image]);
-      uploaded.set('h3-base', [image]);
-      switchSection('video');
-      notice('已将这张作品设为视频首帧。填写动作描述后即可生成视频。');
+      const image = await post('/api/jobs/' + job.id + '/image-input', {});
+      if (video) {
+        selectedTemplates.video = 'h3-fast';
+        uploaded.set('h3-fast', [image]);
+        uploaded.set('h3-base', [image]);
+        switchSection('video');
+        notice('已将这张作品设为视频首帧。填写动作描述后即可生成视频。');
+      } else {
+        imageMode = refineImage ? 'refine' : 'ordinary';
+        if (refineImage) {
+          uploaded.set('refine', [image]);
+          $('#refine-edge').value = Math.max(...String(job.size || '').split('x').map(Number)) >= 2048 ? '4096' : '2048';
+        } else {
+          const next = ['ideogram46', 'flux3', 'qwen21', 'flux-edit'].find(id => templates.find(t => t.id === id)?.available) || 'flux-edit';
+          const t = templates.find(item => item.id === next);
+          selectedTemplates.image = next;
+          uploaded.set(keyFor(t), [image]);
+          promptDrafts.set(keyFor(t), '');
+          const [w, h] = String(job.size || '').split('x').map(Number);
+          if (w > 0 && h > 0) {
+            const sizes = [...$('#size').options].map(o => o.value);
+            const distance = size => {
+              const [x, y] = size.split('x').map(Number);
+              return Math.abs(Math.log((x / y) / (w / h)));
+            };
+            $('#size').value = sizes.includes(job.size) ? job.size : sizes.sort((a, b) => distance(a) - distance(b))[0];
+          }
+        }
+        switchSection('image');
+        selectedJob = job.id;
+        renderPreview();
+        notice(refineImage ? '已引用这张作品，选择长边后开始精修。' : '原图已放入图 1。写清哪些地方要修改、哪些要保持。');
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (error) { notice(error.message, true); }
     finally { use.disabled = false; uploading--; updateButton(); }
   }
 });
+$('#image-compare button').addEventListener('click', () => $('#image-compare').close());
 $('#template').addEventListener('change', renderTemplate);
 $('#reset-prompt').addEventListener('click', () => { $('#prompt').value = section === 'video' ? videoBase(currentTemplate()) : currentTemplate().defaultPrompt; $('#prompt').dispatchEvent(new Event('input')); });
-$('#prompt').addEventListener('input', () => { $('#prompt-count').textContent = `${$('#prompt').value.length} / 6000`; updatePromptPreview(); });
+$('#prompt').addEventListener('input', () => { if (currentTemplate() && section !== 'video') promptDrafts.set(keyFor(currentTemplate()), $('#prompt').value); $('#prompt-count').textContent = `${$('#prompt').value.length} / 6000`; updatePromptPreview(); });
 $('#choose-prompt').addEventListener('click', () => showPromptPicker({ kind: section === 'video' ? 'video' : 'image', onApply: body => {
   $('#prompt').value = body;
   if (section === 'video') for (const key of ['camera', 'action', 'shot', 'pace']) document.querySelector(`[data-video="${key}"]`).value = 'none';
