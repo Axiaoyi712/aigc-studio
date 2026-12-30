@@ -1,10 +1,12 @@
 # 我的 AIGC · Personal Creative Studio
 
-基于本机 ComfyUI 的中文 AIGC 创作台，用项目、角色档案和分镜组织图片与短视频制作。当前版本为 v0.13.0。
+基于本机 ComfyUI 的中文 AIGC 创作台，用项目、角色档案和分镜组织图片与短视频制作。当前版本为 v0.13.1。
 
-**Windows 下载**　[安装程序](https://github.com/Axiaoyi712/aigc-studio/releases/download/v0.13.0/AIGC-Studio-Windows-x64-Setup.exe) · [免安装 ZIP](https://github.com/Axiaoyi712/aigc-studio/releases/download/v0.13.0/AIGC-Studio-Portable.zip) · [发布说明与校验值](https://github.com/Axiaoyi712/aigc-studio/releases/tag/v0.13.0)
+**Windows 下载**　[安装程序](https://github.com/Axiaoyi712/aigc-studio/releases/download/v0.13.1/AIGC-Studio-Windows-x64-Setup.exe) · [免安装 ZIP](https://github.com/Axiaoyi712/aigc-studio/releases/download/v0.13.1/AIGC-Studio-Portable.zip) · [发布说明与校验值](https://github.com/Axiaoyi712/aigc-studio/releases/tag/v0.13.1)
 
 首次启动会检测显卡和本机 ComfyUI。可以直接复用已有环境，或安装独立便携版。模型由你选择，支持跳过、断点续传和本地导入。
+
+**找到生成的文件**　排队或生成时，点「打开输出文件夹」查看保存位置。完成后，点「打开所在文件夹」定位成品。如果资源管理器没有切到前台，可点「复制路径」，粘贴到资源管理器地址栏后按回车。
 
 **用参考图做 2K 短剧首帧**　打开「图片创作 → 普通生图」，选择 FLUX 3 Image Klein，按顺序加入参考图并写清分工。竖屏先试 576 × 1024。想保留这一张就点「高清精修」，选择 2K。直接出成片可选 1152 × 2048 和「省显存 · Kandinsky 精修到 2K」。详见[部署与模型](docs/部署与模型.md)。
 

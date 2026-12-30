@@ -72,5 +72,18 @@ for($attempt=0;!$window -and $attempt -lt 30;$attempt++) {
 }
 if(!$window){throw ('Explorer did not open: '+$folder)}
 $window.Visible=$true
+$selected=$false
+if(!$item.PSIsContainer) {
+    for($attempt=0;$attempt -lt 10;$attempt++) {
+        try {
+            $view=$window.Document
+            $files=$view.SelectedItems()
+            if($files.Count -eq 1 -and $files.Item(0).Path -eq $item.FullName){$selected=$true;break}
+            $target=$view.Folder.ParseName($item.Name)
+            if($target){$view.SelectItem($target,1+4+8+16)}
+        } catch {}
+        Start-Sleep -Milliseconds 100
+    }
+}
 $focused=[AigcFileSelection]::Focus([IntPtr]$window.HWND)
-[PSCustomObject]@{path=$item.FullName;focused=$focused;reused=$reused} | ConvertTo-Json -Compress
+[PSCustomObject]@{path=$item.FullName;focused=$focused;reused=$reused;selected=$selected} | ConvertTo-Json -Compress

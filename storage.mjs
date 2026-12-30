@@ -1,5 +1,5 @@
 import {mkdirSync,existsSync,renameSync,writeFileSync,readFileSync,unlinkSync,statSync,realpathSync,openSync,readSync,closeSync} from 'node:fs';
-import {resolve,relative,extname,sep} from 'node:path';
+import {resolve,relative,extname,dirname,sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -8,7 +8,13 @@ import {uploadFile,uploadPath,uploadName} from './uploads.mjs';
 import {migrateCatalog,projectAssets} from './asset-catalog.mjs';
 const clean=value=>String(value||'未命名').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[ .]+$/g,'').slice(0,28)||'未命名';
 const short=id=>String(id).slice(0,8);
-export function createStorage(config,state,dataRoot){
+function revealLocation(target){
+ return new Promise((ok,reject)=>execFile('powershell.exe',['-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./scripts/reveal-file.ps1',import.meta.url)),'-LiteralPath',target],{windowsHide:true,timeout:15000},(error,stdout)=>{
+  if(error){reject(Error('打开文件位置失败'));return;}
+  try{ok(JSON.parse(stdout));}catch{reject(Error('无法确认资源管理器状态'));}
+ }));
+}
+export function createStorage(config,state,dataRoot,reveal=revealLocation){
  migrateCatalog(state);
  const enabled=Boolean(config.projectStorage),output=resolve(config.comfyRoot,'output'),root=resolve(output,'AIGC项目'),contents=new Map(),hashes=new Map(),relocations=new Map();
  state.mediaIndex??={};for(const [hash,name] of Object.entries(state.mediaIndex)){const path=resolve(output,name);if(path.startsWith(root+sep)&&existsSync(path))contents.set(hash,path);}
@@ -67,17 +73,46 @@ export function createStorage(config,state,dataRoot){
  }
  function prefix(context,id,section){if(!enabled)return null;const p=state.projects?.find(p=>p.id===context.projectId),s=p?.shots.find(s=>s.id===context.shotId);const folder=p&&s?resolve(shotFolder(p,s),section==='video'?'视频':'首帧'):resolve(root,'独立创作',new Date().toLocaleDateString('sv-SE'),section==='video'?'视频':'图片');return relative(output,resolve(folder,id)).split(sep).join('/');}
  function imageName(pid,id){return uploadName(state.uploads[id]);}
- async function handle(req,res,url,send){const m=url.pathname.match(/^\/api\/(projects|jobs|assets)\/([a-f0-9-]+)\/folder$/);if(req.method!=='POST'||!m)return false;if(!enabled)throw Object.assign(Error('项目文件夹未启用。'),{status:400});let path,file;
+ function pendingFolder(job){
+  // Use the submitted prefix, even if the date has changed since the task was queued.
+  const save=Object.values(job.workflowSnapshot?.graph||{}).find(node=>['SaveImage','SaveVideo'].includes(node?.class_type));
+  const prefix=save?.inputs?.filename_prefix;
+  const standard=resolve(output,'aigc-studio');
+  const folder=typeof prefix==='string'&&prefix.endsWith('/'+job.id)?dirname(resolve(output,prefix)):enabled?jobFolder(job):standard;
+  if((folder!==standard&&!folder.startsWith(root+sep))||!existsSync(output))throw Object.assign(Error('无法确认任务的输出目录。'),{status:400});
+  let parent=folder;
+  while(parent!==output&&!existsSync(parent))parent=dirname(parent);
+  if(parent!==output&&!managed(parent))throw Object.assign(Error('输出目录超出工作台管理范围。'),{status:400});
+  try{mkdirSync(folder,{recursive:true});}
+  catch{throw Object.assign(Error('无法创建输出文件夹，请检查磁盘和写入权限。'),{status:500});}
+  return folder;
+ }
+ async function handle(req,res,url,send){const m=url.pathname.match(/^\/api\/(projects|jobs|assets)\/([a-f0-9-]+)\/folder$/);if(req.method!=='POST'||!m)return false;if(!enabled&&m[1]!=='jobs')throw Object.assign(Error('项目文件夹未启用。'),{status:400});let path,file;
   if(m[1]==='projects'){const p=state.projects.find(p=>p.id===m[2]);if(p){const sid=url.searchParams.get('shotId'),s=p.shots.find(s=>s.id===sid);if(sid&&!s)throw Object.assign(Error('镜头不存在。'),{status:404});path=s?shotFolder(p,s):projectFolder(p);}}
-  if(m[1]==='jobs'){const j=state.jobs.find(j=>j.id===m[2]),f=primaryOutput(j);if(f)path=resolve(localMedia(config,f),'..');}
+  if(m[1]==='jobs'){
+   const job=state.jobs.find(j=>j.id===m[2]&&!j.deletedAt);
+   if(!job)throw Object.assign(Error('作品不存在或已删除。'),{status:404});
+   if(['submitting','queued','running','recovering'].includes(job.status))path=pendingFolder(job);
+   else{
+    const target=primaryOutput(job);
+    file=target?.filename&&localMedia(config,target);
+    if(!file||!existsSync(file)||!managed(file)||!statSync(file).isFile())throw Object.assign(Error('未找到成品，文件可能已移动或删除。'),{status:404});
+    path=dirname(file);
+   }
+  }
   if(m[1]==='assets'){const a=state.assets.find(a=>a.id===m[2]);file=uploadPath(config,state.uploads[a?.uploadId]);if(file&&existsSync(file))path=resolve(file,'..');else throw Object.assign(Error('原文件已丢失，请重新关联图片。'),{status:404});}
   if(!path||!existsSync(path))throw Object.assign(Error('文件夹不存在。'),{status:404});
   const selectedFile=file&&!url.searchParams.has('group');
-  const opened=await new Promise((ok,reject)=>execFile('powershell.exe',['-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./scripts/reveal-file.ps1',import.meta.url)),'-LiteralPath',selectedFile?file:path],{windowsHide:true,timeout:15000},(error,stdout)=>{
-   if(error){reject(Object.assign(Error('打开文件位置失败，请复制路径查看：'+(selectedFile?file:path)),{status:500}));return;}
-   try{ok(JSON.parse(stdout));}catch{reject(Object.assign(Error('无法确认资源管理器状态，请复制路径查看：'+path),{status:500}));}
-  }));
-  send(res,200,{path,file,focused:opened.focused,reused:opened.reused,message:opened.focused?(selectedFile?'已定位原文件':'已切换到文件夹'):'文件夹已打开，请从任务栏切换到资源管理器'});return true;
+  let opened;
+  try{opened=await reveal(selectedFile?file:path);}
+  catch(error){
+   if(m[1]==='jobs'){send(res,500,{path,error:error.message+'，请复制路径到资源管理器地址栏。'});return true;}
+   throw Object.assign(Error(error.message+'，请复制路径查看：'+(selectedFile?file:path)),{status:500});
+  }
+  let message=m[1]==='jobs'?'已打开输出文件夹，生成完成后可在这里查看。':'已切换到文件夹';
+  if(selectedFile)message=opened.selected?'已选中原文件。':'文件夹已打开，未能自动选中文件。';
+  if(!opened.focused)message=(opened.selected?'已选中原文件':'文件夹已打开')+'，请从任务栏切换到资源管理器。';
+  send(res,200,{path,file,focused:opened.focused,reused:opened.reused,selected:opened.selected,message});return true;
  }
  return {sync,prefix,imageName,handle,root,projectFolder,shotFolder,managed,digest,storeFile:intern,relocate};
 }

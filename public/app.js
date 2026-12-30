@@ -81,7 +81,7 @@ function updatePromptPreview() {
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '请求失败，请重试。');
+  if (!response.ok) throw Object.assign(new Error(data.error || '请求失败，请重试。'), { path: data.path });
   return data;
 }
 const post = (path, data) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
@@ -321,9 +321,19 @@ $('#create-form').addEventListener('submit', async event => {
   } catch (error) { notice(error.message, true); }
   finally { sending = false; updateButton(); }
 });
+function showFolderStatus(id, { message, path, busy = false, error = false }) {
+  for (const button of document.querySelectorAll(`[data-open-work-folder="${id}"]`)) {
+    button.disabled = busy;
+    const result = button.parentElement.querySelector('.work-folder-result');
+    result.classList.toggle('error', error);
+    result.innerHTML = `<span>${escape(message)}</span>${path ? `<input readonly aria-label="输出文件夹完整路径" value="${escape(path)}"><button type="button" data-copy-work-folder>复制路径</button>` : ''}`;
+  }
+}
+let lastActions = '';
 function actionMarkup(job) {
   const file = job.outputs?.[0];
-  return `<div class="task-actions"><button type="button" data-open-work-folder="${job.id}">打开所在文件夹</button>${file ? `<a href="${file.url}" target="_blank" rel="noopener">查看原文件</a>${file.kind === 'image' ? `<button type="button" data-edit-image="${job.id}">继续编辑</button><button type="button" data-refine-image="${job.id}">高清精修</button>${job.edge && job.images?.[0] ? `<button type="button" data-compare-image="${job.id}">对比原图</button>` : ''}<button type="button" data-use="${job.id}">用作视频首帧 ↗</button>` : ''}` : ''}${upscaleMarkup(job,jobs)}${active.has(job.status) ? `<button type="button" class="cancel" data-cancel="${job.id}">停止此任务</button>` : `<button type="button" class="delete-work" data-delete-work="${job.id}" title="彻底删除文件，并清理所有项目中的对应引用">删除</button>`}</div>`;
+  const folder = active.has(job.status) || file ? `<button type="button" data-open-work-folder="${job.id}">${active.has(job.status) ? '打开输出文件夹' : '打开所在文件夹'}</button>` : '';
+  return `<div class="task-actions">${folder}${file ? `<a href="${file.url}" target="_blank" rel="noopener">查看原文件</a>${file.kind === 'image' ? `<button type="button" data-edit-image="${job.id}">继续编辑</button><button type="button" data-refine-image="${job.id}">高清精修</button>${job.edge && job.images?.[0] ? `<button type="button" data-compare-image="${job.id}">对比原图</button>` : ''}<button type="button" data-use="${job.id}">用作视频首帧 ↗</button>` : ''}` : ''}${upscaleMarkup(job,jobs)}${active.has(job.status) ? `<button type="button" class="cancel" data-cancel="${job.id}">停止此任务</button>` : `<button type="button" class="delete-work" data-delete-work="${job.id}" title="彻底删除文件，并清理所有项目中的对应引用">删除</button>`}<div class="work-folder-result" role="status"></div></div>`;
 }
 function renderPreview() {
   const job = jobs.find(item => item.id === selectedJob);
@@ -346,7 +356,14 @@ function renderPreview() {
     lastPreview = key;
   }
   const progress = job.progress, stage = imageStage(job);
-  $('#task-status').innerHTML = `<div class="status-heading"><span>${escape(job.title)}</span><span class="badge ${job.status === 'failed' ? 'failed' : ''}">${statusNames[job.status]}</span></div>${active.has(job.status) && progress ? `<p>${escape(stage || '当前采样')}：${progress.value} / ${progress.max}（本阶段进度）</p><progress value="${progress.value}" max="${progress.max}" aria-label="当前阶段进度"></progress>` : ''}<p>${escape(job.error || (job.status === 'success' ? '生成完成，可以预览或保存成品。' : job.status === 'running' ? `正在${stage || (job.node ? `执行节点 ${job.node}` : '执行工作流')}。加载模型、编码和解码阶段可能暂时没有百分比。` : job.status === 'queued' ? '任务已进入引擎队列。' : job.status === 'cancelled' ? '任务已停止。' : '正在核对任务状态。'))}</p>${actionMarkup(job)}`;
+  const actions = actionMarkup(job);
+  if (actions !== lastActions) {
+    $('#task-status').innerHTML = '<div class="task-info"></div>' + actions;
+    lastActions = actions;
+  }
+  const info = `<div class="status-heading"><span>${escape(job.title)}</span><span class="badge ${job.status === 'failed' ? 'failed' : ''}">${statusNames[job.status]}</span></div>${active.has(job.status) && progress ? `<p>${escape(stage || '当前采样')}：${progress.value} / ${progress.max}（本阶段进度）</p><progress value="${progress.value}" max="${progress.max}" aria-label="当前阶段进度"></progress>` : ''}<p>${escape(job.error || (job.status === 'success' ? '生成完成，可以预览或保存成品。' : job.status === 'running' ? `正在${stage || (job.node ? `执行节点 ${job.node}` : '执行工作流')}。加载模型、编码和解码阶段可能暂时没有百分比。` : job.status === 'queued' ? '任务已进入引擎队列。' : job.status === 'cancelled' ? '任务已停止。' : '正在核对任务状态。'))}</p>`;
+  const details = $('#task-status .task-info');
+  if (details.innerHTML !== info) details.innerHTML = info;
 }
 function renderJobs() {
   const visible = section === 'works' ? jobs : jobs.slice(0, 3);
@@ -422,7 +439,24 @@ document.addEventListener('click', async event => {
   const nav = event.target.closest('[data-section]');
   if (nav) { switchSection(nav.dataset.section); return; }
   const upscaleButton=event.target.closest('[data-upscale],[data-upscale-compare],[data-stop-upscale]');if(upscaleButton&&!upscaleButton.closest('#projects-panel')){try{upscaleButton.disabled=true;await upscaleClick(upscaleButton,(path,body)=>body===undefined?api(path):post(path,body),refreshJobs);if(upscaleButton.dataset.upscale)notice('高清精修已开始，完成后可对比原片与高清版。');}catch(error){notice(error.message,true);}finally{upscaleButton.disabled=false;}return;}
-  const folderButton=event.target.closest('[data-open-work-folder]');if(folderButton){try{await post('/api/jobs/'+folderButton.dataset.openWorkFolder+'/folder',{});}catch(error){notice(error.message,true);}return;}
+  const folderButton = event.target.closest('[data-open-work-folder]');
+  if (folderButton) {
+    const id = folderButton.dataset.openWorkFolder;
+    showFolderStatus(id, { message: '正在打开资源管理器…', busy: true });
+    try { showFolderStatus(id, await post('/api/jobs/' + id + '/folder', {})); }
+    catch (error) {
+      const message = error instanceof TypeError ? '无法连接工作台，请确认本地服务正在运行。' : error.message;
+      showFolderStatus(id, { message, path: error.path, error: true });
+    }
+    return;
+  }
+  const copyFolder = event.target.closest('[data-copy-work-folder]');
+  if (copyFolder) {
+    const input = copyFolder.parentElement.querySelector('input');
+    try { await navigator.clipboard.writeText(input.value); copyFolder.textContent = '已复制'; }
+    catch { input.focus(); input.select(); copyFolder.textContent = '请按 Ctrl+C 复制'; }
+    return;
+  }
   const remove = event.target.closest('[data-delete-work]');
   if (remove) {
     if (deletingWorks) return;

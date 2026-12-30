@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("我的 AIGC 安装程序")]
 [assembly: AssemblyProduct("我的 AIGC")]
-[assembly: AssemblyVersion("0.13.0.0")]
+[assembly: AssemblyVersion("0.13.1.0")]
 
 internal static class Installer
 {
