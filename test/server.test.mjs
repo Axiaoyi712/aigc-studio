@@ -12,15 +12,7 @@ test('native refinement tasks are never reconciled against ComfyUI history',asyn
   const h=await harness(t);const item={id:randomUUID(),template:'video-upscale',status:'running',outputs:[]};h.app.state.jobs.push(item);await h.app.refresh();assert.equal(item.status,'running');
 });
 
-async function listenLocal(server) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try {
-      await new Promise((ok, reject) => { server.once('error', reject); server.listen(20000 + Math.floor(Math.random() * 40000), '127.0.0.1', () => { server.removeListener('error', reject); ok(); }); });
-      return;
-    } catch (error) { if (!['EADDRINUSE','EACCES'].includes(error.code)) throw error; }
-  }
-  throw Error('No available test port.');
-}
+import {listenLocal} from '../local-http.mjs';
 
 async function harness(t,enableRef2VA=false) {
   const temp = await mkdtemp(resolve(tmpdir(), 'aigc-studio-test-'));

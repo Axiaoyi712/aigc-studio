@@ -22,7 +22,7 @@ export function createRoleComposerUI({ panel, api, post, notice, refreshJobs, op
       <details class="composer-prompt"><summary>查看实际图片顺序与完整提示词</summary><div data-reference-order></div><pre id="composer-prompt"></pre><button type="button" data-composer-copy>复制提示词</button></details>
       <details class="composer-recipes"><summary>保存／载入组合方案</summary><label>方案名称<input id="composer-recipe-name" maxlength="80" placeholder="例如：女主 · 咖啡馆坐姿"></label><button type="button" data-save-recipe>保存本次组合</button><label>已有方案<select id="composer-recipe"><option value="">选择组合方案</option></select></label><div class="composer-inline"><button type="button" data-load-recipe>载入方案</button><button type="button" data-delete-recipe>删除方案</button></div><p class="field-help">只保存配置与图片引用，不复制原图。载入方案不会自动提交任务。</p></details>
       <details class="composer-seed"><summary>随机种子</summary><input id="composer-seed" type="number" min="0" max="9007199254740991" step="1" placeholder="留空随机；相同种子仅便于比较"></details>
-      <p class="composer-validation" id="composer-validation" role="status"></p><button type="button" class="primary" id="composer-generate">生成候选图片 <span>↗</span></button>
+      <p class="composer-validation" id="composer-validation" role="status"></p><a href="/manager" class="manager-link" id="composer-install" target="_blank" rel="noopener" hidden>检查并安装缺失模型　↗</a><button type="button" class="primary" id="composer-generate">生成候选图片 <span>↗</span></button>
     </section><section class="composer-result" aria-label="角色合成结果"><div class="composer-step"><span>03</span><div><h3>选择满意的版本</h3><p>先确认人物与构图，再用于短剧镜头。</p></div></div><label>图片版本<select id="composer-result-choice"><option value="">尚未生成</option></select></label><div id="composer-result-media" class="composer-result-media"><p>选好参考、填写画面要求<br>候选图片将在这里出现</p></div><p id="composer-result-state" role="status"></p><div class="composer-result-actions" hidden><a id="composer-original" target="_blank" rel="noopener">查看原图 ↗</a><div class="composer-inline"><button type="button" data-edit-image>继续编辑</button><button type="button" data-refine-image>高清精修</button><button type="button" data-use>用作视频首帧</button></div><button type="button" data-adopt-frame>加入目标镜头首帧候选</button><label>项目角色名称<input id="composer-role-name" maxlength="80" placeholder="填写角色名称后保存定稿"></label><button type="button" data-save-character>保存为项目角色定稿</button><button type="button" data-open-target>前往项目确认首帧</button></div></section></div>`;
 
   function roleCard(role) {
@@ -68,6 +68,8 @@ export function createRoleComposerUI({ panel, api, post, notice, refreshJobs, op
     q('.composer-engine').textContent = compositionModels[model].split(' · ')[0];
     const busy = jobs.some(job => active.has(job.status));
     q('#composer-validation').textContent = error || (!connected ? '生成引擎未连接，仍可浏览本地图库和编辑方案。' : !available ? '当前组合不可用。' + (match(model)?.issues?.[0] || match(finish)?.issues?.[0] || '请检查模型和节点。') : busy ? '已有任务正在处理，完成后可以提交。' : '参考已准备好，可以生成候选图片。');
+    q('#composer-install').hidden = !!available;
+    q('#composer-install').href = '/manager?feature=' + encodeURIComponent(match(model)?.available ? finish : model);
     q('#composer-generate').disabled = !!error || pending || busy || !connected || !available;
     q('#composer-generate').innerHTML = pending ? '正在处理…' : '生成候选图片 <span>↗</span>';
     for (const button of panel.querySelectorAll('[data-save-recipe], [data-load-recipe], [data-delete-recipe], [data-adopt-frame], [data-save-character]')) button.disabled = pending;
@@ -209,7 +211,10 @@ export function createRoleComposerUI({ panel, api, post, notice, refreshJobs, op
           const t = templates.find(item => item.id === (opt.value === 'flux2' ? 'flux-3ref' : opt.value));
           opt.textContent = compositionModels[opt.value] + (t?.available ? '' : ' · 暂不可用');
         }
-        if (!initialized && !templates.find(t => t.id === 'flux3')?.available) q('#composer-model').value = 'flux2';
+        if (!initialized) {
+          const ready = ['flux3','flux2','qwen21','ideogram46'].find(id => templates.some(t => t.id === (id==='flux2'?'flux-3ref':id) && t.available));
+          q('#composer-model').value = ready || 'flux2';
+        }
       }
       if (!initialized && !panel.hidden && !opening) void this.open().catch(e => notice(e.message, true)); updateForm(); renderResult(); }
   };

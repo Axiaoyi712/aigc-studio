@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 const fault=(message,status=400)=>Object.assign(Error(message),{status});
 const delay=ms=>new Promise(ok=>setTimeout(ok,ms));
 
-export function createAssistant({config,state,save,dataRoot,json,send,readBody,isGenerating=()=>false}) {
+export function createAssistant({config,state,save,dataRoot,scanModels,send,readBody,isGenerating=()=>false}) {
   state.assistantDrafts??=[];state.modelChecks??=[];
   let child,booting,busy=false;
   const settings=config.assistant||{};
@@ -48,11 +48,16 @@ export function createAssistant({config,state,save,dataRoot,json,send,readBody,i
     }catch(error){if(error.name==='TimeoutError')throw fault('本地文字模型响应超时，原项目没有改动。',503);throw error;}finally{busy=false;}
   }
   async function capabilities(){
-    const info=await json('/object_info');
-    const models=info.UNETLoader?.input?.required?.unet_name?.[0]||[];
-    const ref=models.filter(x=>/h3.*ref2va|ref2va.*h3/i.test(x));
-    const referenceAccepted=state.jobs.filter(j=>j.template==='h3-reference'&&j.status==='success');
-    const report={id:randomUUID(),checkedAt:new Date().toISOString(),models,checks:[{name:'H3 首帧视频',node:!!info.MiniMaxH3ImageToVideo,weights:models.filter(x=>/h3.*fl2va/i.test(x)),ready:!!info.MiniMaxH3ImageToVideo&&models.some(x=>/h3.*fl2va/i.test(x)),accepted:state.jobs.filter(j=>j.template?.startsWith('h3-')&&j.status==='success').length},{name:'H3 多参考 Ref2VA',node:!!info.MiniMaxH3ReferenceToVideo,weights:ref,ready:Boolean(config.enableRef2VA&&ref.length&&referenceAccepted.length),accepted:referenceAccepted.length,note:referenceAccepted.length?'已在本机完成独立多参考生成；属于实验路径，仍可能出现外观漂移。':ref.length?'发现权重，尚未完成显存与生成效果验证，未加入可用模板。':'当前缺少 Ref2VA 权重，不能将多张角色图直接传入现有首帧视频模板。'},{name:'FLUX 角色参考',node:!!info.ReferenceLatent,weights:models.filter(x=>/flux.*klein/i.test(x)),ready:!!info.ReferenceLatent&&models.some(x=>/flux.*klein/i.test(x)),accepted:state.jobs.filter(j=>j.template?.startsWith('flux-')&&j.status==='success').length}],identityGuarantee:false};
+    const {rows,packs}=await scanModels();
+    const models=Object.values(rows).filter(r=>r.visible).map(r=>r.file);
+    const checks=packs.filter(p=>!p.id.endsWith('-expand') && (config.enableRef2VA||p.id!=='h3-reference')).map(p=>{
+      const weights=p.files.map(id=>rows[id].file.split('/').at(-1));
+      const missing=[...p.conflicts,...p.missing].map(id=>rows[id].file.split('/').at(-1));
+      const accepted=state.jobs.filter(j=>p.variants.includes(j.template)&&j.status==='success').length;
+      const note=missing.length?'缺少或需核对 '+missing.join('、'):p.issues.join('。');
+      return {id:p.id,name:p.model,weights,node:!p.issues.length,ready:p.ready,accepted,note};
+    });
+    const report={id:randomUUID(),checkedAt:new Date().toISOString(),models,checks,identityGuarantee:false};
     state.modelChecks.unshift(report);state.modelChecks=state.modelChecks.slice(0,20);save();return report;
   }
   async function handle(req,res,url){

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>安装向导 · 我的 AIGC</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/manager.css">
+  <script type="module" src="/setup.js"></script>
+</head>
+<body class="setup">
+<main>
+  <header><div class="brand"><img src="/icon.svg" alt="">我的 AIGC</div><span class="tag">首次使用 · v0.13.0</span></header>
+  <ol class="steps"><li class="active">01　环境检测</li><li>02　安装位置</li><li>03　选择功能</li><li>04　完成</li></ol>
+  <section id="detect">
+    <p class="eyebrow">本机工作空间</p><h1>先看看这台电脑能做什么</h1>
+    <p>只检查本机环境和常用目录。模型稍后自行选择，默认不下载。</p>
+    <div class="panel" id="hardware" aria-live="polite">正在检测硬件和已有的 ComfyUI…</div>
+    <footer><button id="retry">重新检测</button><button id="next" class="primary" disabled>选择安装位置　→</button></footer>
+  </section>
+  <section id="location" hidden>
+    <p class="eyebrow">本机生成引擎</p><h1>选择 ComfyUI 的位置</h1>
+    <div class="methods">
+      <label><input type="radio" name="mode" value="existing">使用已有环境<small>复用模型和工作流，保留现有设置</small></label>
+      <label><input type="radio" name="mode" value="new">全新安装<small>从官方获取 ComfyUI 便携版和独立 Python</small></label>
+    </div>
+    <div class="panel">
+      <label id="found-row">检测到的环境<select id="found"></select></label>
+      <label id="dirlabel" for="dir">ComfyUI 所在文件夹</label>
+      <div class="row"><input id="dir" type="text" autocomplete="off" placeholder="选择目录，或粘贴完整路径"><button id="browse">浏览文件夹</button></div>
+      <p id="guide"></p>
+      <label class="check" id="media-row"><input type="checkbox" id="media">允许补装缺失的媒体依赖（av、numpy、Pillow）</label>
+      <label class="check"><input type="checkbox" id="shortcut" checked>创建桌面快捷方式</label>
+    </div>
+    <aside id="details"></aside>
+    <footer><button id="back">上一步</button><button class="primary" id="start">开始配置</button></footer>
+  </section>
+  <section id="progress" hidden aria-live="polite">
+    <p class="eyebrow">配置进度</p><h1 id="phase">正在准备…</h1>
+    <div class="panel"><p id="message"></p><progress id="meter"></progress><p id="size"></p></div>
+    <footer><button id="pause" hidden>暂停下载</button><button id="recover" hidden>返回修改</button><a id="continue" class="primary" hidden>选择功能　→</a></footer>
+  </section>
+  <div id="error" class="warning" role="alert" hidden></div>
+</main>
+</body>
+</html>

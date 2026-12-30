@@ -282,7 +282,7 @@ export function createProjects({ state, save, submitJob, refresh, json, upstream
         if (req.method === 'GET') result = state.projects;
         else if (req.method === 'POST') {
           if (!text(body.name, 80)) fail('请填写项目名称。');
-          result = { id: randomUUID(), name: text(body.name, 80), script: '', videoTemplate: 'h3-fast', shots: [], catalog:[], characters:[], createdAt: new Date().toISOString() };
+          result = { id: randomUUID(), name: text(body.name, 80), script: '', videoTemplate: body.videoTemplate==='h3-base'?'h3-base':'h3-fast', shots: [], catalog:[], characters:[], createdAt: new Date().toISOString() };
           if(body.production){try{result.production=normalizeProduction(body.production,state.assets);result.video=normalizeVideoOptions({aspect:'landscape'});}catch(error){fail(error.message);}}
           state.projects.push(result); save(); status = 201;
         } else fail('接口不存在。', 404);

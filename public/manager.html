@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>模型管理中心 · 我的 AIGC</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/manager.css">
+  <script type="module" src="/manager.js"></script>
+</head>
+<body>
+<main>
+  <header><div class="brand"><img src="/icon.svg" alt="">我的 AIGC</div><a id="return" href="/">返回创作台　↗</a></header>
+  <ol class="steps" hidden><li>01　环境检测</li><li>02　安装位置</li><li class="active">03　选择功能</li><li>04　完成</li></ol>
+  <div class="row heading"><div><p id="hardware" class="eyebrow">正在检查本机环境</p><h1>模型管理中心</h1></div><button id="refresh">↻　重新检测</button></div>
+  <nav><button data-tab="models" class="active">选择功能</button><button data-tab="downloads">下载任务 <span id="count"></span></button><button data-tab="environment">环境与设置</button><button data-tab="ready">就绪与试生成</button></nav>
+  <div id="notice" hidden role="status"></div>
+  <section id="models">
+    <div class="row"><h2>选择你要做的事</h2><button class="text" id="none">清空选择</button></div>
+    <p>可以直接选一个组合，或单独勾选功能。只下载缺失的文件，共用组件自动去重。</p>
+    <div class="presets" id="presets"></div>
+    <div class="row" id="filter-row"><div id="filters"><button data-filter="all" class="active">全部</button><button data-filter="image">图片</button><button data-filter="video">视频</button><button data-filter="extras">可选组件</button></div><span id="installed"></span></div>
+    <div class="cards" id="packs">正在核对模型、工作流和节点…</div>
+    <div class="panel" id="sources">
+      <h2>下载来源</h2>
+      <p>使用时请遵守各模型的许可条款。受限来源需要你本人在官方页面接受协议并获得访问权限。</p>
+      <div class="row"><select id="source" aria-label="选择下载源"><option value="auto">自动 · 优先同版本魔搭</option><option value="hf">优先 Hugging Face</option><option value="ms">优先魔搭 ModelScope</option></select><button id="download-list">查看文件明细</button></div>
+      <small>没有对应来源时使用清单中的官方地址。Real-ESRGAN 来自 GitHub。</small>
+      <div id="auth" hidden>
+        <p class="warning" id="auth-links"></p>
+        <label>Hugging Face 只读令牌（仅用于受限文件）<input id="token" type="password" autocomplete="off" placeholder="可留空，等待授权的文件会暂停"></label>
+        <small>仅供本次下载，令牌不写入磁盘，也可从模型详情手动导入文件。</small>
+      </div>
+      <ul id="selection" hidden></ul>
+    </div>
+    <footer class="sticky">
+      <div><strong id="total">尚未选择功能</strong><small id="capacity">正在检查磁盘…</small></div>
+      <div class="row"><button id="authorize" hidden></button><button id="skip" hidden>跳过下载</button><button class="primary" id="download" disabled>下载所选模型</button></div>
+    </footer>
+  </section>
+  <section id="downloads" hidden>
+    <div class="row"><h2>下载与校验</h2><button id="clear">清除已完成记录</button></div>
+    <p>任务逐个执行。离开此页面后，由本机工作台继续下载。工作台重启后，点击继续可恢复已下载部分。</p>
+    <div id="tasks"></div><footer><button data-tab="models">选择更多功能</button><button id="finish" class="primary">查看就绪情况　→</button></footer>
+  </section>
+  <section id="environment" hidden>
+    <h2>设备与运行环境</h2>
+    <div id="environment-list" class="panel"></div>
+    <div class="panel">
+      <h2>共享模型目录</h2><p>已读取 ComfyUI 的额外模型路径。可继续添加包含 vae、diffusion_models 等分类的 models 文件夹，无需复制模型。</p>
+      <div id="shared"></div>
+      <div class="row"><input id="shared-path" aria-label="共享目录路径" placeholder="粘贴 models 目录路径"><button id="browse">浏览</button><button id="share">添加目录</button></div>
+      <small>路径只保存在工作台。新目录在关闭 ComfyUI 后通过工作台重新启动引擎时生效。</small>
+    </div>
+    <div class="panel"><h2>检查文件完整性</h2><p>平时按文件位置与大小识别。深度校验会读取选定权重的全部内容，可能需要几分钟。</p><button data-action="verify">校验所有本机模型</button><p id="check" role="status"></p></div>
+  </section>
+  <section id="ready" hidden>
+    <h2>现在可以做什么</h2><p>就绪表示已发现文件且工作流节点检查通过。实际速度与显存占用以本机试生成为准。</p>
+    <div id="summary" class="panel"></div>
+    <div class="panel"><h2>可选试生成</h2><p>测试会使用本机显卡，结果保存在「我的作品」。图片编辑、放大和视频测试需要选择一张图片。</p>
+      <div class="row"><select id="trial" aria-label="试生成工作流"></select><button id="test" class="primary">生成测试图片</button></div>
+      <label id="test-file" hidden>选择输入图片<input id="frame" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      <p id="trial-result" role="status"></p>
+    </div>
+    <footer><button data-tab="models">返回选择</button><a class="primary" href="/">进入工作台　→</a></footer>
+  </section>
+  <dialog id="manual">
+    <h2>手动导入模型</h2><p id="file-hint"></p>
+    <div class="row"><input id="file-path" aria-label="模型文件路径" placeholder="粘贴完整路径，或选择文件"><button id="choose">选择文件</button></div>
+    <p>同盘优先使用硬链接，跨盘会复制。原文件保留。若已有完整模型库，建议直接添加共享目录。</p>
+    <p id="manual-error" role="alert"></p><footer><button id="close">取消</button><button id="import" class="primary">校验并导入</button></footer>
+  </dialog>
+</main>
+</body>
+</html>

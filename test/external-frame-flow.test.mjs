@@ -24,7 +24,7 @@ function png(red,width=64,height=96){
  const pixels=Buffer.alloc(height*(width*3+1));for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=y*(width*3+1)+1+x*3;pixels[i]=red;pixels[i+1]=80;pixels[i+2]=150;}
  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
 }
-async function listen(server){await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',()=>{server.removeListener('error',fail);ok();});});}
+import {listenLocal as listen} from '../local-http.mjs';
 async function harness(t){
  const temp=await mkdtemp(resolve(tmpdir(),'aigc-external-flow-')),comfyRoot=resolve(temp,'comfy');
  await mkdir(resolve(temp,'workflows'),{recursive:true});await mkdir(resolve(comfyRoot,'output'),{recursive:true});await mkdir(resolve(comfyRoot,'input/aigc-studio'),{recursive:true});

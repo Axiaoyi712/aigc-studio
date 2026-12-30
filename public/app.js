@@ -123,6 +123,9 @@ function updateButton() {
     const issues = missingFinish ? [...template.issues, '所选精修模型不可用，请切换输出方式。'] : template.issues;
     $('#template-issues').hidden = !issues.length;
     $('#template-issues').textContent = issues.join('\n');
+    const install=$('#template-install');
+    install.hidden=!issues.length;
+    install.href='/manager?feature='+encodeURIComponent(missingFinish ? finish : template.id);
   }
   $('#generate-label').textContent = sending ? '正在提交…' : busy ? '任务处理中…' : section === 'video' ? '开始生成视频' : template?.upscale ? '开始精修图片' : '开始生成图片';
 }
@@ -195,7 +198,7 @@ function switchSection(value) {
     $('#breadcrumb').textContent = '镜头项目';
     $('#page-title').innerHTML = '从镜头，走向成片<span>。</span>';
     $('#page-subtitle').textContent = '整理参考素材，确认首帧，逐镜头生成，再拼接成片。';
-    void openProjects(); return;
+    void openProjects(()=>templates); return;
   }
   closeProjects();
   $('#breadcrumb').textContent = labels[value];
@@ -525,6 +528,7 @@ $('#show-roadmap').addEventListener('click', showRoadmap);
 $('#close-roadmap').addEventListener('click', () => $('#roadmap-dialog').close());
 try { await checkConnection(true); await refreshJobs(); }
 catch (error) { notice(error.message, true); }
+window.addEventListener('focus',()=>{if (templates.length) void checkConnection(true).catch(()=>{});});
 let ticks = 0;
 setInterval(async () => {
   if (polling) return;

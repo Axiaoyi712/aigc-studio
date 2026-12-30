@@ -1,6 +1,10 @@
 # 我的 AIGC · Personal Creative Studio
 
-基于本机 ComfyUI 的中文 AIGC 创作台，用项目、角色档案和分镜组织图片与短视频制作。当前版本为 v0.12.0。
+基于本机 ComfyUI 的中文 AIGC 创作台，用项目、角色档案和分镜组织图片与短视频制作。当前版本为 v0.13.0。
+
+**Windows 下载**　[安装程序](https://github.com/Axiaoyi712/aigc-studio/releases/download/v0.13.0/AIGC-Studio-Windows-x64-Setup.exe) · [免安装 ZIP](https://github.com/Axiaoyi712/aigc-studio/releases/download/v0.13.0/AIGC-Studio-Portable.zip) · [发布说明与校验值](https://github.com/Axiaoyi712/aigc-studio/releases/tag/v0.13.0)
+
+首次启动会检测显卡和本机 ComfyUI。可以直接复用已有环境，或安装独立便携版。模型由你选择，支持跳过、断点续传和本地导入。
 
 **用参考图做 2K 短剧首帧**　打开「图片创作 → 普通生图」，选择 FLUX 3 Image Klein，按顺序加入参考图并写清分工。竖屏先试 576 × 1024。想保留这一张就点「高清精修」，选择 2K。直接出成片可选 1152 × 2048 和「省显存 · Kandinsky 精修到 2K」。详见[部署与模型](docs/部署与模型.md)。
 
@@ -27,28 +31,19 @@
 
 参考图和首帧能加强人物约束，无法保证绝对一致。Ref2VA 为实验选项，与首帧图生视频的行为不同。高分辨率与长视频是否可运行取决于显存、模型和具体画面；2K 图片选项不代表这套工作流能原生生成 2K 视频。
 
-## 环境
+## 第一次安装
 
-- Windows 10/11；一键启动针对 ComfyUI Windows portable 目录结构。
-- Node.js 22 或以上；Node 服务使用内置模块，无需 npm install。
-- 已安装且可运行的 ComfyUI、所需模型与节点，见 [部署与模型](docs/部署与模型.md)。
-- Python 3.10+；视频剪辑使用 av、numpy、Pillow，可复用 ComfyUI 自带 Python。
+1. **安装版**选择空目录，点「安装并启动」。**免安装 ZIP 或 GitHub 源码包**先完整解压，再双击 **启动我的AIGC.cmd**。两种方式都可用，选一种即可。
+2. 首次打开会优先查找 Node.js 22+。缺少时会询问是否下载到工作台自己的 runtime 目录。无需安装 Git、npm 或系统 Python。
+3. 点「选择安装位置」。已有 ComfyUI Windows 便携版就选「使用已有环境」。全新安装适用于 Windows 10/11 x64 与兼容的 NVIDIA 显卡，请先准备显卡驱动及至少 14 GiB 解压空间。模型空间另外计算。
+4. 在「模型管理中心」勾选需要的组合，核对下载量、来源和授权，再点「下载所选模型」。已有模型会自动识别。还可以先跳过，日后从工作台侧栏补装。
+5. 点「就绪与试生成」检查工作流。需要时点试生成，结果保存在「我的作品」。确认后点「进入工作台」。以后双击桌面快捷方式或 **启动我的AIGC.cmd** 即可。
 
-仓库仅包含创作台源码、基础工作流、测试和文档。新增图片工作流由 image-workflows.mjs 按参数组装。模型权重、ComfyUI 本体、项目数据、参考图库、索引与个人提示词库均不随源码分发。首次启动时公共图库为空，可直接上传有权使用的图片或从项目中选择参考。
+安装程序尚未签名。请仅从本仓库发布页获取，对照 SHA256SUMS.txt 检查下载文件。同一电脑已有项目时，先看[升级与目录设置](docs/部署与模型.md)，保留原配置和 data 目录。不要在旧工作台里重新运行全新安装。
 
-## 快速开始
+默认工作台地址为 http://127.0.0.1:18230，端口占用会自动顺延，以启动窗口为准。首次安装向导使用独立本机端口。手动运行、模型来源与离线导入方法见[部署与模型](docs/部署与模型.md)。
 
-1. 克隆或下载本仓库，进入项目目录。
-2. 首次安装时复制配置与提示词示例。升级已有工作台时保留原有配置和数据，跳过这一步。
-
-   ~~~powershell
-   Copy-Item config.example.json config.json
-   Copy-Item library/catalog.example.json library/catalog.json
-   ~~~
-
-3. 编辑 config.json：将 comfyRoot 改为本机包含 main.py 的 ComfyUI 绝对目录，确认 comfyUrl 和端口。默认不开启文字助手和 Ref2VA。
-4. 便携版 ComfyUI 双击 **启动我的AIGC.cmd**。程序复用已有后台，或启动后台并等待就绪，然后打开创作台。
-5. 默认创作台为 http://127.0.0.1:18230；以启动提示为准。如已手动启动本机 ComfyUI，也可运行 npm start。
+仓库与安装包均不包含模型权重、ComfyUI 本体、个人配置、提示词合集、参考图库和项目素材。首次启动的公共图库为空，可上传有权使用的图片。
 
 第一次建议用一个角色、一个场景、三到六个短镜头完成约 20 秒片段。步骤见 [短剧制作指南](制作路线.md)。下载后也可用浏览器打开 [短剧制作使用说明.html](短剧制作使用说明.html)。
 

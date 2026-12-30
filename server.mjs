@@ -1,4 +1,8 @@
 import http from 'node:http';
+import { listenLocal } from './local-http.mjs';
+import { createSetup, initCatalog } from './setup.mjs';
+import { createManager } from './model-manager.mjs';
+import { resolveModels } from './model-inventory.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname, extname } from 'node:path';
@@ -97,6 +101,9 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
     if (!infoCache || infoUrl !== url || Date.now()-infoLoadedAt>30000) { infoCache = await json('/object_info'); infoUrl = url; infoLoadedAt=Date.now(); }
     return infoCache;
   }
+  function issuesFor(prompt,info) {
+    return [...checkGraph(resolveModels(prompt, info),info), ...manager.blocked(prompt)];
+  }
   function publicJob(job) {
     const primary = primaryOutput(job);
     return { ...job, outputs: (job.outputs ?? []).map(file => ({ ...file, url: `/api/media/${job.id}/${file.index}${file.contentVersion?'?v='+file.contentVersion:''}` })).sort((a, b) => Number(b.index === primary?.index) - Number(a.index === primary?.index)) };
@@ -190,7 +197,7 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
     if (!/^[a-f0-9-]{36}$/.test(id)) throw fault('任务编号无效。');
     const graph = await loadGraph(appRoot, input.template);
     const prompt = compileGraph(graph, { ...input, images, storagePrefix: storage.prefix(context,id,templates.find(t=>t.id===input.template).section) }, id);
-    const issues = checkGraph(prompt, await nodeInfo());
+    const issues = issuesFor(prompt, await nodeInfo());
     if (issues.length) throw fault(issues.join('\n'));
     return { input, id, prompt };
   }
@@ -226,8 +233,11 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
   const projects = createProjects({ state, save, submitJob, refresh, json, upstream, publicJob, config, appRoot, dataRoot, send, readBody, isEnhancing:()=>upscale.busy(),removeProject:id=>lifecycle.removeProject(id),catalog,externalFrames });
   const prompts = createPromptLibrary({ state, save, appRoot, dataRoot, config, send, readBody });
   const projectFiles = createProjectFiles({state,save,config,appRoot,dataRoot,send,readBody});
-  const assistant = createAssistant({config,state,save,dataRoot,json,send,readBody,isGenerating:()=>submitting||projects.isExporting()||upscale.busy()||state.jobs.some(j=>activeStates.has(j.status))});
-  const upscale=createUpscaler({state,save,config,appRoot,send,readBody,json,post,publicJob,isBusy:()=>submitting||projects.isExporting()||state.jobs.some(j=>activeStates.has(j.status))||state.batchQueue.some(q=>['waiting','dispatched'].includes(q.status)),release:()=>assistant.release()});
+  const assistant = createAssistant({config,state,save,dataRoot,scanModels:()=>manager.scan(true),send,readBody,isGenerating:()=>submitting||projects.isExporting()||upscale.busy()||state.jobs.some(j=>activeStates.has(j.status))});
+  const manager = createManager({config,appRoot,dataRoot,send,readBody,nodeInfo,engineUrl,
+    resetInfo:()=>{infoCache=null;}, busy:()=>submitting || projects.isExporting() || upscale.busy() ||
+      state.jobs.some(j=>activeStates.has(j.status)) || state.batchQueue.some(q=>['waiting','dispatched'].includes(q.status))});
+  const upscale=createUpscaler({state,save,config,appRoot,findModel:manager.upscalePath,send,readBody,json,post,publicJob,isBusy:()=>submitting||projects.isExporting()||state.jobs.some(j=>activeStates.has(j.status))||state.batchQueue.some(q=>['waiting','dispatched'].includes(q.status)),release:()=>assistant.release()});
   const composer = createRoleComposer({ state, config, dataRoot, appRoot, save, send, readBody, submitJob, publicJob, lifecycle, storage, isBusy: () => submitting || upscale.busy() || projects.isExporting() || state.jobs.some(j => activeStates.has(j.status)) || state.batchQueue.some(q => ['waiting', 'dispatched'].includes(q.status)) });
   save();
   const timer = setInterval(() => { connectEvents(); if(!submitting&&!upscale.busy()&&!projects.isExporting()&&!state.jobs.some(j=>activeStates.has(j.status))&&!state.batchQueue.some(q=>['waiting','dispatched'].includes(q.status))){try{if(folderSync.scan())save();}catch(error){state.folderSync={error:error.message,checkedAt:new Date().toISOString()};console.error('媒体同步暂未完成：',error.message);}} void projects.tick(); }, 3000);
@@ -242,6 +252,8 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
         if (req.headers.origin && req.headers.origin !== url.origin) throw fault('请求来源不匹配。', 403);
         if (!url.pathname.startsWith('/api/uploads') && url.pathname!=='/api/audio' && url.pathname!=='/api/projects/import' && req.headers['content-type']?.split(';')[0] !== 'application/json') throw fault('请求必须使用 JSON。', 415);
       }
+      if (req.method==='GET' && url.pathname==='/api/identity') return send(res,200,{pid:process.pid,setup:false});
+      if (await manager.handle(req,res,url)) return;
       if (await storage.handle(req,res,url,send)) return;
       if (await composer.handle(req,res,url)) return;
       if (await catalog.handle(req,res,url)) return;
@@ -267,9 +279,9 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
         for (const template of templates.filter(item => !item.internal)) {
           const graph = await loadGraph(appRoot, template.id);
           const sample = { template: template.id, prompt: template.defaultPrompt, seed: 42, size: template.upscale ? '1152x2048' : '512x512', scale: 2, creativity: 2, images: Array(template.flexible ? 1 : template.images).fill('example.png') };
-          const issues = info ? checkGraph(compileGraph(graph, sample, 'check'), info) : ['生成引擎未连接'];
+          const issues = info ? issuesFor(compileGraph(graph, sample, 'check'), info) : ['生成引擎未连接'];
           if(template.experimental&&!config.enableRef2VA)issues.push('实验路径尚未启用本机验收。');
-          const expandAvailable = !!(info && template.expand && !checkGraph(compileGraph(graph, { ...sample, expand: true }, 'check'), info).length);
+          const expandAvailable = !!(info && template.expand && !issuesFor(compileGraph(graph, { ...sample, expand: true }, 'check'), info).length);
           result.push({ ...template, available: !issues.length, issues, ...(template.expand ? { expandAvailable } : {}) });
         }
         return send(res, 200, result);
@@ -378,8 +390,9 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
       if (req.method === 'GET' && url.pathname === '/api/roadmap') {
         return send(res, 200, { content: await readFile(resolve(appRoot, '制作路线.md'), 'utf8') });
       }
-      const pages = { '/composition.js': 'composition.js', '/role-composer.js': 'role-composer.js', '/role-composer.css': 'role-composer.css', '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/favicon.ico': 'icon.svg', '/projects.js': 'projects.js', '/projects.css': 'projects.css', '/prompts.js': 'prompts.js', '/prompts.css': 'prompts.css', '/video-options.js': 'video-options.js', '/director-options.js':'director-options.js', '/upscale.js':'upscale.js', '/production-ui.js':'production-ui.js', '/production.css':'production.css', '/assets-ui.js':'assets-ui.js','/assets.css':'assets.css','/frame-import.js':'frame-import.js','/frame-import.css':'frame-import.css' };
-      if (req.method === 'GET' && pages[url.pathname]) {
+      const pages = { '/manager':'manager.html', '/manager.js':'manager.js', '/manager.css':'manager.css', '/composition.js': 'composition.js', '/role-composer.js': 'role-composer.js', '/role-composer.css': 'role-composer.css', '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/favicon.ico': 'icon.svg', '/projects.js': 'projects.js', '/projects.css': 'projects.css', '/prompts.js': 'prompts.js', '/prompts.css': 'prompts.css', '/video-options.js': 'video-options.js', '/director-options.js':'director-options.js', '/upscale.js':'upscale.js', '/production-ui.js':'production-ui.js', '/production.css':'production.css', '/assets-ui.js':'assets-ui.js','/assets.css':'assets.css','/frame-import.js':'frame-import.js','/frame-import.css':'frame-import.css' };
+      if (req.method === 'GET' && Object.hasOwn(pages,url.pathname)) {
+        if (url.pathname==='/manager') { res.setHeader('X-Frame-Options','DENY'); res.setHeader('Referrer-Policy','no-referrer'); res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"); }
         const file = pages[url.pathname];
         res.writeHead(200, { 'Content-Type': mime[extname(file)], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
         return res.end(await readFile(resolve(appRoot, 'public', file)));
@@ -404,23 +417,31 @@ export function createStudio(config, { appRoot = root, dataRoot = resolve(appRoo
     res.on('close', () => stream.destroy());
     stream.pipe(res);
   }
-  server.on('close', () => { closed = true; clearInterval(timer); ws?.close(); assistant.close(); upscale.close(); });
+  server.on('close', () => { closed = true; clearInterval(timer); ws?.close(); assistant.close(); upscale.close(); manager.close(); });
   return { server, state, refresh, tick: projects.tick, syncFolders:folderSync.scan };
 }
 
 async function main() {
-  const config = JSON.parse(await readFile(resolve(root, 'config.json'), 'utf8'));
-  const { server } = createStudio(config);
-  let port = Number(process.env.STUDIO_PORT ?? config.port);
-  for (let attempt = 0; attempt < 30; attempt++, port++) {
-    try {
-      await new Promise((ok, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); ok(); }); });
-      const url = `http://127.0.0.1:${port}`;
-      writeFileSync(resolve(root, 'data', 'server.json'), JSON.stringify({ url, pid: process.pid }));
-      console.log(`\n${config.name} 已启动：${url}\n关闭此窗口可停止创作台。ComfyUI 由原入口管理。`);
-      return;
-    } catch (error) { if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error; }
+  const dataRoot = resolve(root,'data');
+  mkdirSync(dataRoot,{recursive:true});
+  const record = url => writeFileSync(resolve(dataRoot,'server.json'), JSON.stringify({url,pid:process.pid}));
+  const configFile=resolve(root,'config.json');
+  async function launch(config) {
+    initCatalog(root);
+    const {server}=createStudio(config);
+    const url=await listenLocal(server,Number(process.env.STUDIO_PORT ?? config.port));
+    record(url);
+    console.log(config.name+' 已启动 '+url);
+    return url;
   }
-  throw new Error('没有找到可用端口，请修改 config.json 中的 port。');
+  if (existsSync(configFile)) return launch(JSON.parse((await readFile(configFile,'utf8')).replace(/^\uFEFF/,'')));
+  const setup=createSetup({appRoot:root,send,readBody,activate:async config=>{
+    const url=await launch(config);
+    setTimeout(()=>setup.close(),120000).unref();
+    return url;
+  }});
+  const url=await listenLocal(setup,18340);
+  record(url);
+  console.log('首次安装向导 '+url);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,3 +1,4 @@
+import {listenLocal} from '../local-http.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
@@ -18,7 +19,7 @@ test('prompt search, favorites, custom copies and source containment preserve or
   await writeFile(resolve(root, 'outside.txt'), 'outside');
   await writeFile(resolve(root, 'library/catalog.json'), JSON.stringify({ sources: ['camera.txt'], entries, issues: [] }));
   const app = createStudio({ name: 'test', comfyRoot: root, comfyUrl: 'http://127.0.0.1:1', promptLibraryRoot: source }, { appRoot: root, websocket: false });
-  await new Promise(ok => app.server.listen(0, '127.0.0.1', ok));
+  await listenLocal(app.server);
   const url = `http://127.0.0.1:${app.server.address().port}`;
   t.after(async () => { app.server.closeAllConnections(); await new Promise(ok => app.server.close(ok)); await rm(root, { recursive: true, force: true }); });
   const get = async path => (await fetch(url + path)).json();

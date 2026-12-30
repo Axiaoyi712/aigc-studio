@@ -1,5 +1,9 @@
 # 第三方组件与资料说明
 
+首次安装可以按需从上游下载 [Node.js](https://nodejs.org/dist/v24.24.0/)、[ComfyUI Windows 便携版](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.50.0) 和 [7-Zip 独立解压工具](https://github.com/ip7z/7zip/releases/tag/26.06)。工作台发布包只含自身程序、通用工作流与说明。外部程序及模型分别遵循其上游许可。
+
+模型清单记录公开来源链接、文件名、字节数和 SHA-256。下载前请核对组件卡片中的许可和账号授权条件，模型库的选择与授权由使用者决定。
+
 本项目通过 ComfyUI 的本机 HTTP 接口编排图像与视频工作流。ComfyUI、各节点插件、Z-Image、FLUX Klein、MiniMax H3、Qwen、llama.cpp、PyAV、NumPy、Pillow 等名称用于说明互操作关系，相关程序与模型不随本仓库分发。
 
 workflows/ 保存已适配的工作流配置，不包含模型权重。使用或分发对应模型、插件及工作流时应核对原始来源的许可与要求。

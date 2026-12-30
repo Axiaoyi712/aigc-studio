@@ -1,3 +1,4 @@
+import {listenLocal} from '../local-http.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -138,9 +139,9 @@ async function harness(t) {
     else { res.writeHead(404); return res.end('{}'); }
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(result));
   });
-  await new Promise(ok => upstream.listen(0, '127.0.0.1', ok));
+  await listenLocal(upstream);
   const app = createStudio({ comfyRoot: resolve(temp, 'engine'), comfyUrl: 'http://127.0.0.1:' + upstream.address().port, projectStorage: true }, { appRoot: temp, dataRoot: resolve(temp, 'data'), websocket: false });
-  await new Promise(ok => app.server.listen(0, '127.0.0.1', ok));
+  await listenLocal(app.server);
   t.after(async () => { app.server.closeAllConnections(); upstream.closeAllConnections(); await Promise.all([new Promise(ok => app.server.close(ok)), new Promise(ok => upstream.close(ok))]); await rm(temp, { recursive: true, force: true }); });
   const url = 'http://127.0.0.1:' + app.server.address().port;
   const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

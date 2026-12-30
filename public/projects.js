@@ -13,6 +13,7 @@ const defaultImage = '';
 const defaultVideo = '';
 const shotCollapseKey = id => 'aigc-shot-collapsed-' + currentId + '-' + id;
 let visible = false;
+let templateList=()=>[];
 let projects = [];
 let assets = [];
 let snapshot;
@@ -35,6 +36,12 @@ async function api(path, body, method = 'POST') {
 function notice(message, error = false) {
   $('#notice').hidden = !message; $('#notice').textContent = message;
   $('#notice').className = 'notice ' + (error ? 'error' : 'success');
+  if (error && /缺少节点|模型或选项不可用|缺少.*模型|模型校验失败/.test(message)) {
+    const link = document.createElement('a');
+    link.href = '/manager'; link.target = '_blank'; link.rel = 'noopener';
+    link.className = 'manager-link'; link.textContent = '　检查模型和节点 ↗';
+    $('#notice').append(link);
+  }
 }
 function working() { return snapshot?.queue.some(item => ['waiting', 'dispatched'].includes(item.status))||snapshot?.jobs.some(j=>j.enhancement&&['submitting','running'].includes(j.status)); }
 function job(id) { return snapshot?.jobs.find(item => item.id === id); }
@@ -51,7 +58,8 @@ async function perform(action) {
   catch (error) { notice(error.message, true); }
   finally { busy = false; $('#projects-panel').classList.remove('request-busy'); }
 }
-export async function openProjects() {
+export async function openProjects(getTemplates=()=>[]) {
+  templateList=getTemplates;
   if (visible) return;
   visible = true;
   try {
@@ -276,7 +284,12 @@ $('#projects-panel').addEventListener('click', event => {
       projects = await api('/api/projects'); currentId = projects[0]?.id || '';
       await load(true); notice('项目及其生成文件已彻底删除，相关引用已清理。');
     } else if (button.id === 'new-project') {
-      if(dirty)await saveProject();const created = await api('/api/projects', { name: $('#new-project-name').value,production:normalizeProduction({},assets) });
+      if(dirty)await saveProject();
+      const available = templateList().filter(t=>t.available).map(t=>t.id);
+      const frameModel = available.includes('z-image') && available.includes('flux-edit') ? 'auto'
+        : ['flux3','qwen21','ideogram46'].find(id=>available.includes(id)) || 'auto';
+      const videoTemplate = !available.includes('h3-fast') && available.includes('h3-base') ? 'h3-base' : 'h3-fast';
+      const created = await api('/api/projects', { name: $('#new-project-name').value,videoTemplate,production:normalizeProduction({frameModel},assets) });
       projects.push(created); currentId = created.id; await load(true);
     } else if (button.id === 'add-asset') {
       const file = $('#asset-file').files[0];

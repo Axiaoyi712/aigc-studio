@@ -6,11 +6,11 @@ import {primaryOutput,requireMedia} from './media.mjs';
 const active=new Set(['submitting','queued','running','recovering']);
 const fault=(message,status=400)=>Object.assign(Error(message),{status});
 
-export function createUpscaler({state,save,config,appRoot,send,readBody,json,post,publicJob,isBusy,release,spawnProcess=spawn}){
- const model=resolve(config.comfyRoot,'models/upscale_models/RealESRGAN_x2plus.pth');
+export function createUpscaler({state,save,config,appRoot,findModel,send,readBody,json,post,publicJob,isBusy,release,spawnProcess=spawn}){
+ const defaultModel=resolve(config.comfyRoot,'models/upscale_models/RealESRGAN_x2plus.pth');
  let child=null,current=null,starting=false;
  for(const j of state.jobs)if(j.template==='video-upscale'&&active.has(j.status)){j.status='failed';j.error='创作台上次退出时精修未完成，原视频保留，可重新精修。';save();}
- function start(job,input,output){
+ function start(job,input,output,model){
   const python=config.pythonPath||resolve(config.comfyRoot,'../python_embeded/python.exe');
   child=spawnProcess(python,['-s',resolve(appRoot,'upscale-video.py'),input,output,config.comfyRoot,model],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,PYTHONIOENCODING:'utf-8'}});current=job;
   let buffer='',errors='',metadata,spawnError;
@@ -52,17 +52,19 @@ export function createUpscaler({state,save,config,appRoot,send,readBody,json,pos
   const existing=state.jobs.find(j=>j.sourceVideoJobId===source.id&&j.enhancement&&(active.has(j.status)||j.status==='success'));
   if(existing){send(res,200,publicJob(existing));return true;}
   if(starting||child||isBusy())throw fault('请等待生成、精修或拼接完成，并清空待执行队列后再试。',409);
-  if(!existsSync(model))throw fault('缺少 RealESRGAN_x2plus.pth 超分模型，请按部署说明安装。');
+
    requireMedia(config,primaryOutput(source));
   starting=true;
   try{
+   const model=findModel ? await findModel() : defaultModel;
+   if(!model || !existsSync(model))throw fault('缺少 RealESRGAN_x2plus.pth 超分模型，请前往模型管理中心安装。');
    const queue=await json('/queue');if(queue.queue_running.length||queue.queue_pending.length)throw fault('ComfyUI 正在处理其他任务，请稍后精修。',409);
    await release();await post('/free',{unload_models:true,free_memory:true});
    const id=randomUUID(),job={...structuredClone(source),id,template:'video-upscale',title:source.title+' · 高清精修1080p',sourceVideoJobId:source.id,enhancement:{model:'RealESRGAN_x2plus',target:'1080p'},createdAt:new Date().toISOString(),status:'running',outputs:[],progress:{value:0,max:0}};
    for(const key of ['deletedAt','finishedAt','error','node'])delete job[key];
    job.workflowSnapshot={version:'0.6.0',source:'video-upscale',capturedAt:job.createdAt,models:['RealESRGAN_x2plus.pth'],sourceVideoJobId:source.id};
    const folder=resolve(config.comfyRoot,'output/aigc-studio');mkdirSync(folder,{recursive:true});const output=resolve(folder,id+'.mp4');
-   state.jobs.unshift(job);save();start(job,requireMedia(config,primaryOutput(source)),output);send(res,202,publicJob(job));return true;
+   state.jobs.unshift(job);save();start(job,requireMedia(config,primaryOutput(source)),output,model);send(res,202,publicJob(job));return true;
   }finally{starting=false;}
  }
  return {handle,busy:()=>starting||!!child,close:()=>child?.kill()};

@@ -1,6 +1,8 @@
-﻿param([Parameter(Mandatory=$true)][string]$StudioRoot)
+﻿param([Parameter(Mandatory=$true)][string]$StudioRoot,[string]$ConfigPath)
 $ErrorActionPreference='Stop'
-$config=Get-Content -LiteralPath (Join-Path $StudioRoot 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+if (!$ConfigPath) { $ConfigPath=Join-Path $StudioRoot 'config.json' }
+$config=Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $comfyRoot=[System.IO.Path]::GetFullPath($config.comfyRoot)
 $portableRoot=Split-Path -Parent $comfyRoot
 $pythonPath=Join-Path $portableRoot 'python_embeded\python.exe'
@@ -15,7 +17,7 @@ $owns=$false
 
 function Get-Stats([int]$Port) {
     try {
-        $request=[System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/system_stats")
+        $request=[System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/api/system_stats")
         $request.Proxy=$null; $request.Timeout=2000
         $response=$request.GetResponse()
         $reader=[System.IO.StreamReader]::new($response.GetResponseStream())
@@ -55,8 +57,10 @@ try {
         }
         if(-not $port){throw '未找到可用的 ComfyUI 本机端口。'}
         # Reuse the flags already verified for this installed NVIDIA environment; let the studio open the browser.
-        $arguments=@('-s',('"'+$mainPath+'"'),'--listen','127.0.0.1','--port',[string]$port,'--windows-standalone-build','--preview-method','auto','--disable-xformers','--use-pytorch-cross-attention','--cuda-malloc')
+        $arguments=@('-s',('"'+$mainPath+'"'),'--listen','127.0.0.1','--port',[string]$port,'--windows-standalone-build','--disable-auto-launch','--preview-method','auto','--disable-xformers','--use-pytorch-cross-attention','--cuda-malloc')
         Write-Host ('正在启动 ComfyUI，端口 '+$port+'，请稍候…')
+        $extra=Join-Path $dataRoot 'extra-model-paths.yaml'
+        if (Test-Path -LiteralPath $extra) { $arguments+=@('--extra-model-paths-config',('"'+$extra+'"')) }
         $child=Start-Process -FilePath $pythonPath -ArgumentList $arguments -WorkingDirectory $portableRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $backendId=$child.Id
         Save-Engine $port $backendId 'Starting'

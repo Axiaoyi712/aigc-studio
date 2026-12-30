@@ -1,5 +1,16 @@
 # Local settings, projects, generated media and imported prompt collections
 /config.json
+/runtime/
+/dist/
+/ComfyUI_windows_portable/
+.aigc-setup/
+.aigc-extract-*/
+SHA256SUMS.txt
+*.exe
+*.dll
+*.local.json
+*.aigc-incomplete
+*.partial
 /data/
 /outputs/
 /work/
